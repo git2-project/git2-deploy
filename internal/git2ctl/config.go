@@ -192,6 +192,8 @@ func (c *Config) Env() ([]byte, error) {
 		{"POSTGRES_PASSWORD", c.Secrets.PostgresPassword},
 		{"JWT_SECRET", c.Secrets.JWTSecret},
 		{"GIT2_BIND", c.bind()},
+		// git2 core builds clone URLs from it and needs it in prod.
+		{"GIT2_EXTERNAL_URL", c.ExternalURL},
 		{"GIT2_HTTP_PORT", strconv.Itoa(c.HTTPPort)},
 		{"GIT2_CI_SECRETS_KEY", c.Secrets.CISecretsKey},
 		{"GIT2_SRC", c.Source.Git2},
@@ -203,7 +205,6 @@ func (c *Config) Env() ([]byte, error) {
 	}
 	if c.TLS() {
 		vars = append(vars,
-			[2]string{"GIT2_EXTERNAL_URL", c.ExternalURL},
 			[2]string{"GIT2_TLS_DIR", c.TLSDir},
 			[2]string{"GIT2_HTTPS_PORT", strconv.Itoa(c.HTTPSPort)})
 	}

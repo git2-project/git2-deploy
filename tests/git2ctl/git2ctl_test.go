@@ -493,3 +493,16 @@ func TestCIPublishesTheRunnerPort(t *testing.T) {
 		t.Fatal("an instance without CI checks the runner port")
 	}
 }
+
+// git2 core needs the address users type for clone URLs, and refuses to
+// start in prod without it (git2 a0892ab, dash-api).
+func TestEnvAlwaysHasTheExternalURL(t *testing.T) {
+	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://localhost:8080"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, _ := c.Env()
+	if !bytes.Contains(env, []byte("GIT2_EXTERNAL_URL=http://localhost:8080\n")) {
+		t.Fatalf("plain-HTTP env lacks GIT2_EXTERNAL_URL:\n%s", env)
+	}
+}

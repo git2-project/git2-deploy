@@ -108,6 +108,10 @@ services:
       # it is a git2 service, and the gateway is the only one clients reach.
       # Without it, all clients share the gateway's per-IP rate-limit bucket.
       TRUSTED_PROXY_CIDRS: ${GIT2_SUBNET:-172.31.250.0/24}
+      # The address users type: dash-api builds clone URLs from it, and git2
+      # refuses to start in prod without it. Defaults to the loopback
+      # gateway; compose.tls.yaml makes it required.
+      GIT2_EXTERNAL_URL: ${GIT2_EXTERNAL_URL:-http://127.0.0.1:${GIT2_HTTP_PORT:-8080}}
     depends_on:
       postgres:
         condition: service_healthy

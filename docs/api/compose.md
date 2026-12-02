@@ -45,7 +45,7 @@ Inside the network, services reach each other by service name: `postgres:5432`, 
 | `GIT2_BIND` | `127.0.0.1` | Host address the gateway listens on. For other machines use TLS (below), where it defaults to `0.0.0.0`. |
 | `GIT2_HTTP_PORT` | `8080` | Host port of the gateway. With TLS: the redirect port, default `80`. |
 | `GIT2_HTTPS_PORT` | `443` | With TLS only: the HTTPS port. |
-| `GIT2_EXTERNAL_URL` | — (required with TLS) | `https://<host>[:port]`, the address users type. HTTP redirects go here. |
+| `GIT2_EXTERNAL_URL` | `http://127.0.0.1:${GIT2_HTTP_PORT}`; required with TLS | The address users type: `https://<host>[:port]` with TLS. HTTP redirects go here, and git2 core builds clone URLs from it (dash-api); git2 refuses to start in prod without it. |
 | `GIT2_TLS_DIR` | — (required with TLS) | Directory with `fullchain.pem` and `privkey.pem`, readable by uid 65532. |
 | `GIT2_SUBNET` | `172.31.250.0/24` | Subnet of the Compose network. git2 core believes `X-Real-IP` only from it (`TRUSTED_PROXY_CIDRS`). Change it if it clashes with a host network. |
 | `GIT2_SRC` | `../../git2` | git2 source: a path relative to `compose/` or a Git URL with `#ref`. |

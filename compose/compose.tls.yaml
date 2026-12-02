@@ -10,6 +10,9 @@
 # Reference: docs/api/compose.md, "TLS".
 
 services:
+  git2:
+    environment:
+      GIT2_EXTERNAL_URL: ${GIT2_EXTERNAL_URL:?set GIT2_EXTERNAL_URL to https://<host> for TLS}
   gateway:
     environment:
       GATEWAY_PORT: "8443"
