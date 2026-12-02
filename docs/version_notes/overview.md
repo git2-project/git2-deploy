@@ -17,6 +17,12 @@ Notes live in `<year>/<month>/<day>_<month>.md`.
 
 ---
 
+## 2026 · December
+
+| Date | What changed | Affects | Tag |
+|---|---|---|---|
+| [2 Dec](2026/12/02_12.md) | ci-svc in Compose (`--profile ci`) and `git2ctl install --with-ci`: runner port 9091 on loopback, health check, git-svc delivers pushes to ci-svc. `git2.yaml` keeps `GIT2_CI_SECRETS_KEY` for backups. git2ctl's default git2-codeplane is now `v0.4.0`. | CI, Codeplane | 🟢 New |
+
 ## 2026 · November
 
 | Date | What changed | Affects | Tag |

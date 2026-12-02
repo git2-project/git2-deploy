@@ -25,9 +25,9 @@ What it does, in order (UC-01):
    - the Compose project (`--project`) has no containers or volumes yet. Its volumes live in Docker, not in the directory, so they outlive a removed directory or a failed install, and PostgreSQL keeps the password its volume was created with: a new install's fresh secrets could never sign in to it. The error names both ways out: `docker compose -p <project> down -v` (deletes the old database and repositories) or another `--project`;
    - with TLS, `fullchain.pem` and `privkey.pem` are in `--tls-dir`;
    - the ports are free.
-2. **Writes** the install directory: `git2.yaml` (0600), `compose/.env` (0600, generated from `git2.yaml`), `compose/` and `images/` as in this repo. A directory git2ctl creates is 0700; an existing one keeps its mode, and the two secret files are 0600 either way. Secrets are new random hex: 24 bytes for the database password, 32 for the JWT key.
-3. **Starts** `docker compose up -d --build` in that directory, with `compose.tls.yaml` for an https URL and the `git-svc` profile with `--with-git-svc`.
-4. **Waits** until git2 core answers through the gateway (`/api/auth/me` is 401) and, with git-svc, until `/readyz` is 200. With TLS the check trusts the instance's own `fullchain.pem` and verifies the external host name.
+2. **Writes** the install directory: `git2.yaml` (0600), `compose/.env` (0600, generated from `git2.yaml`), `compose/` and `images/` as in this repo. A directory git2ctl creates is 0700; an existing one keeps its mode, and the two secret files are 0600 either way. Secrets are new random hex: 24 bytes for the database password, 32 for the JWT key; and 32 random bytes in base64 for ci-svc's `GIT2_CI_SECRETS_KEY`, written even without `--with-ci`, so every backup has it before the first CI secret is stored.
+3. **Starts** `docker compose up -d --build` in that directory, with `compose.tls.yaml` for an https URL, the `git-svc` profile with `--with-git-svc` and the `ci` profile with `--with-ci`.
+4. **Waits** until git2 core answers through the gateway (`/api/auth/me` is 401), with git-svc until `/readyz` is 200, and with CI until `docker compose ps ci-svc` says `healthy`. With TLS the check trusts the instance's own `fullchain.pem` and verifies the external host name.
 5. **Prints** the address. Opening it shows the first-run setup.
 
 If the stack does not become ready in `--timeout` (8 minutes by default; the clock starts after `docker compose up` returns, so a cold install takes the image build plus this, until images are published, WBS-13.4), it prints `docker compose ps` and leaves the containers running so their logs can be read.
@@ -38,16 +38,17 @@ If the stack does not become ready in `--timeout` (8 minutes by default; the clo
 | `--tls-dir` | | `fullchain.pem` and `privkey.pem`, readable by uid 65532. Required for https. |
 | `--http-port` | `80` | With https: the plain-HTTP port, which only redirects. |
 | `--with-git-svc` | on | Run git-svc, the Git engine. Without it an instance has no Git at all (FR-27); `--with-git-svc=false` only for a stack without Git. |
+| `--with-ci` | off | Run ci-svc, and have git-svc deliver pushes to it. Needs `--with-git-svc`. Publishes the runner port 9091 on 127.0.0.1 (preflight checks it is free); runners go on build hosts. Off by default until git2's migration 007 is on `dev/main`. |
 | `--dir` | `/opt/git2` | Install directory. |
 | `--project` | `git2` | Compose project name. |
-| `--git2-src`, `--codeplane-src` | GitHub: git2 `dev/main`, git2-codeplane tag `v0.2.0` | Sources to build from, until images are published (WBS-13.4). git-svc is pinned to the tag git2 pins in `contracts/git/README.md`, so an install gets a known git-svc; `upgrade` moves it to the next tag. A local checkout works too. |
+| `--git2-src`, `--codeplane-src`, `--runner-src` | GitHub: git2 `dev/main`, git2-codeplane tag `v0.4.0`, git2-runner `main` (no tags yet) | Sources to build from, until images are published (WBS-13.4). git-svc is pinned to the tag git2 pins in `contracts/git/README.md`, so an install gets a known git-svc; `upgrade` moves it to the next tag. A local checkout works too. |
 | `--timeout` | `8m` | How long to wait for git2 to answer. |
 
 ## upgrade
 
 ```sh
 # Move git-svc to a newer tag; git2.yaml keeps the new source
-sudo ./git2ctl upgrade --codeplane-src https://github.com/git2-project/git2-codeplane.git#v0.3.0
+sudo ./git2ctl upgrade --codeplane-src https://github.com/git2-project/git2-codeplane.git#v0.4.0
 
 # Same sources, newer Compose files from a newer git2ctl
 sudo ./git2ctl upgrade
@@ -57,7 +58,7 @@ What it does, in order (FR-78):
 
 1. **Reads** `git2.yaml` from `--dir`. No file: it says to run `install`. An unknown key, another format `version` or missing secrets are refused, and nothing is written: a rewrite would drop the key, and new secrets would lock the instance out of its PostgreSQL volume.
 2. **Checks** Docker and Compose as install does (no port or project checks: the instance is running).
-3. **Writes** the new sources (only those given) into `git2.yaml`, and the Compose files and `.env` from this git2ctl and that config. The secrets stay the same.
+3. **Writes** the new sources (only those given) into `git2.yaml`, and the Compose files and `.env` from this git2ctl and that config. The secrets stay the same. A `git2.yaml` from before CI gets a new `ci_secrets_key` and the default runner source: no CI secret can exist yet, and ci-svc would refuse to start (naming both keys) if one did. To turn CI on later, set `with_ci: true` in `git2.yaml` and run `upgrade`.
 4. **Starts** `docker compose up -d --build --remove-orphans`: changed images are rebuilt, `migrate` runs again before git2 core starts, and services the stack no longer has are removed. Volumes are kept.
 5. **Waits** until git2 answers, as install does, and leaves the containers running for their logs if it does not.
 
@@ -65,7 +66,7 @@ What it does, in order (FR-78):
 |---|---|---|
 | `--dir` | `/opt/git2` | Install directory with `git2.yaml`. |
 | `--project` | `git2` | Compose project name, as at install. |
-| `--git2-src`, `--codeplane-src` | keep | Move a source, for example to a newer tag. |
+| `--git2-src`, `--codeplane-src`, `--runner-src` | keep | Move a source, for example to a newer tag. |
 | `--timeout` | `8m` | How long to wait for git2 to answer. |
 
 Downgrades are not checked: an older source with newer migrations already applied is the operator's call. Take a snapshot first (FR-70, from W5).
@@ -81,12 +82,15 @@ tls_dir: /etc/git2/tls
 http_port: 80
 https_port: 443
 with_git_svc: true
+with_ci: true
 source:
   git2: https://github.com/git2-project/git2.git#dev/main
-  codeplane: https://github.com/git2-project/git2-codeplane.git#v0.2.0
+  codeplane: https://github.com/git2-project/git2-codeplane.git#v0.4.0
+  runner: https://github.com/git2-project/git2-runner.git#main
 secrets:
   postgres_password: <hex>
   jwt_secret: <hex>
+  ci_secrets_key: <base64>
 ```
 
 `compose/.env` is derived from it; edit `git2.yaml`, not `.env`. Backup settings (`backup.v1`: target and recipient) join this file with backup-svc (W4–W5).

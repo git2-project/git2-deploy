@@ -19,6 +19,7 @@ var ErrNotInstalled = errors.New("git2 is not installed here")
 type UpgradeOptions struct {
 	Git2Src      string
 	CodeplaneSrc string
+	RunnerSrc    string
 }
 
 // LoadConfig reads git2.yaml from dir. Unknown keys and another format
@@ -61,7 +62,17 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	if err := checkDocker(ctx, in.Run); err != nil {
 		return err
 	}
-	c.Source = Source{Git2: or(o.Git2Src, c.Source.Git2), Codeplane: or(o.CodeplaneSrc, c.Source.Codeplane)}
+	c.Source = Source{Git2: or(o.Git2Src, c.Source.Git2), Codeplane: or(o.CodeplaneSrc, c.Source.Codeplane),
+		Runner: or(o.RunnerSrc, or(c.Source.Runner, DefaultRunnerSrc))}
+	// A git2.yaml from before CI has no CI key. A new one is safe: ci-svc has
+	// never run from this git2.yaml, so no CI secret is encrypted with another
+	// key, and ci-svc refuses to start (naming both keys) if one ever was.
+	if c.Secrets.CISecretsKey == "" {
+		if c.Secrets.CISecretsKey, err = newCIKey(); err != nil {
+			return err
+		}
+		fmt.Fprintf(in.Out, "added ci_secrets_key to %s; it is in the next backup\n", ConfigFile)
+	}
 	if err := writeInstall(in.Dir, c); err != nil {
 		return err
 	}

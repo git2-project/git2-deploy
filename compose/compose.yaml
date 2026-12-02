@@ -5,8 +5,9 @@
 #   curl http://127.0.0.1:8080/healthz
 #
 # Images are built from source checkouts of the other repos, found next to
-# this one by default (../../git2, ../../git2-codeplane). Point GIT2_SRC or
-# CODEPLANE_SRC at a Git URL to build from GitHub instead, for example
+# this one by default (../../git2, ../../git2-codeplane, ../../git2-runner).
+# Point GIT2_SRC, CODEPLANE_SRC or RUNNER_SRC at a Git URL to build from
+# GitHub instead, for example
 #   GIT2_SRC=https://github.com/git2-project/git2.git#main
 # Once the image pipeline (WBS-13.4) publishes to GHCR, `docker compose pull`
 # fetches the same image names and skips the build.
@@ -170,6 +171,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_DSN: *postgres-dsn
+      # Who receives git-svc's events (git2-codeplane ADR 0014). With the ci
+      # profile: ci-svc:9090=git.v1.RepositoryPushed, so a push starts its
+      # pipeline. Empty: the relay is off and events wait in the outbox.
+      GIT2_GITSVC_EVENT_SINKS: ${GIT2_GITSVC_EVENT_SINKS:-}
     volumes:
       - repositories:/var/lib/git2
     tmpfs:
@@ -191,6 +196,57 @@ services:
     # /healthz on the Smart HTTP port. busybox wget is in the Alpine image.
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  # ── ci-svc: pipelines, jobs, runners, CI secrets (git2-runner) ─────────
+  # Opt-in with `--profile ci` (with `--profile git-svc`, where it reads
+  # .git2-ci.yml). Reference: git2-runner docs/api/config.md. It refuses to
+  # start until git2's migrations 003, 006 and 007 are applied, or when
+  # GIT2_CI_SECRETS_KEY is missing or differs from the key the stored CI
+  # secrets were encrypted with.
+  ci-svc:
+    profiles: [ci]
+    image: ghcr.io/git2-project/ci-svc:${GIT2_TAG:-dev}
+    build:
+      context: ../images/ci-svc
+      additional_contexts:
+        src: ${RUNNER_SRC:-../../git2-runner}
+    <<: *hardening
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN: *postgres-dsn
+      REDIS_ADDR: redis:6379
+      GIT_SVC_GRPC_ADDR: git-svc:9090
+      # Not `:?` like the other secrets: Compose checks required variables of
+      # every service, also those of a profile that is off, so `:?` here would
+      # stop instances without CI. ci-svc itself exits when it is empty.
+      # Every CI secret is encrypted with it: it must be in every backup
+      # (git2-runner A-05).
+      GIT2_CI_SECRETS_KEY: ${GIT2_CI_SECRETS_KEY:-}
+    # ci-svc waits up to 20 s for in-flight work on SIGTERM.
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # 9090 (pipelines, runner admin, secrets, EventSink) stays on this network.
+    expose:
+      - "9090"
+    # 9091 is the runner port: build hosts dial it, and it is not behind the
+    # gateway (A-09). Loopback by default, for a runner on this host. It is
+    # plain gRPC and runners send their token on it, so bind it to another
+    # address only on a private network to the build hosts.
+    ports:
+      - "${GIT2_RUNNER_BIND:-127.0.0.1}:${GIT2_RUNNER_PORT:-9091}:9091"
+    # The standard gRPC health service, SERVING while ci-svc serves.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=127.0.0.1:9090"]
       interval: 10s
       timeout: 5s
       retries: 6
