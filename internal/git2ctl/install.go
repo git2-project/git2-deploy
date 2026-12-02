@@ -118,7 +118,28 @@ func (in *Installer) waitReady(ctx context.Context, c *Config, probe Prober) err
 			}
 		}
 	}
+	if c.WithCI {
+		return in.waitCIHealthy(ctx, c)
+	}
 	return nil
+}
+
+// waitCIHealthy waits for ci-svc's health check: it is not behind the
+// gateway, so no HTTP probe sees it. ci-svc refuses to start without its
+// migrations or with the wrong GIT2_CI_SECRETS_KEY, and then never gets
+// healthy.
+func (in *Installer) waitCIHealthy(ctx context.Context, c *Config) error {
+	ps := append(composeArgs(in.Dir, in.Project, c), "ps", "--format", "{{.Health}}", "ci-svc")
+	for {
+		if out, err := in.Run.Run(ctx, "docker", ps...); err == nil && strings.TrimSpace(string(out)) == "healthy" {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("ci-svc did not become healthy within %s (logs: docker compose -p %s logs ci-svc)", in.ReadyTimeout, in.Project)
+		case <-time.After(in.PollEvery):
+		}
+	}
 }
 
 // composeArgs are the arguments every docker compose call in Dir shares.
@@ -131,6 +152,9 @@ func composeArgs(dir, project string, c *Config) []string {
 	}
 	if c.WithGitSvc {
 		args = append(args, "--profile", "git-svc")
+	}
+	if c.WithCI {
+		args = append(args, "--profile", "ci")
 	}
 	return args
 }

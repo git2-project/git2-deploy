@@ -26,9 +26,13 @@
 #      certificate): HTTPS with HSTS, TLS 1.1 refused, plain HTTP 308 to
 #      GIT2_EXTERNAL_URL with path and query; with --with-git-svc, git
 #      lists the repository over HTTPS.
+#  11. With --with-ci (needs --with-git-svc): ci-svc refuses to start
+#      without GIT2_CI_SECRETS_KEY, gets healthy with it (so migrations 003,
+#      006 and 007 are applied), publishes only the runner port 9091 on
+#      127.0.0.1, is hardened, and receives check 9's push from git-svc.
 #
-# Usage: tests/smoke/compose_smoke.sh [--with-git-svc] [--with-tls] [--keep]
-# Env:   GIT2_SRC, CODEPLANE_SRC (default: sibling checkouts), SMOKE_PORT.
+# Usage: tests/smoke/compose_smoke.sh [--with-git-svc] [--with-ci] [--with-tls] [--keep]
+# Env:   GIT2_SRC, CODEPLANE_SRC, RUNNER_SRC (default: sibling checkouts), SMOKE_PORT.
 # Needs: docker with compose v2, curl, openssl, python3; git for checks 9-10.
 set -euo pipefail
 
@@ -39,18 +43,25 @@ PORT="${SMOKE_PORT:-18080}"
 BASE="http://127.0.0.1:$PORT"
 WITH_GIT_SVC=0
 WITH_TLS=0
+WITH_CI=0
 KEEP=0
 for arg in "$@"; do
 	case "$arg" in
 	--with-git-svc) WITH_GIT_SVC=1 ;;
 	--with-tls) WITH_TLS=1 ;;
+	--with-ci) WITH_CI=1 ;;
 	--keep) KEEP=1 ;;
 	*) echo "unknown argument: $arg" >&2; exit 2 ;;
 	esac
 done
 
+if [ "$WITH_CI" -eq 1 ] && [ "$WITH_GIT_SVC" -eq 0 ]; then
+	echo "--with-ci needs --with-git-svc: ci-svc reads pipelines from git-svc" >&2
+	exit 2
+fi
 PROFILE_ARGS=()
 [ "$WITH_GIT_SVC" -eq 1 ] && PROFILE_ARGS=(--profile git-svc)
+[ "$WITH_CI" -eq 1 ] && PROFILE_ARGS+=(--profile ci)
 
 # The run gets its own env file, so a developer's compose/.env (for example
 # GIT2_BIND=0.0.0.0) never leaks into it. Only the source paths are passed
@@ -65,8 +76,14 @@ umask 077
 	echo "GIT2_TAG=smoke"
 	echo "GIT2_SRC=${GIT2_SRC:-../../git2}"
 	echo "CODEPLANE_SRC=${CODEPLANE_SRC:-../../git2-codeplane}"
+	echo "RUNNER_SRC=${RUNNER_SRC:-../../git2-runner}"
+	echo "GIT2_RUNNER_PORT=$((PORT + 3))"
+	if [ "$WITH_CI" -eq 1 ]; then
+		echo "GIT2_CI_SECRETS_KEY=$(openssl rand -base64 32)"
+		echo "GIT2_GITSVC_EVENT_SINKS=ci-svc:9090=git.v1.RepositoryPushed"
+	fi
 } >"$ENV_FILE"
-unset GIT2_BIND POSTGRES_PASSWORD JWT_SECRET
+unset GIT2_BIND POSTGRES_PASSWORD JWT_SECRET GIT2_CI_SECRETS_KEY GIT2_RUNNER_BIND
 
 compose() { docker compose --project-directory "$COMPOSE_DIR" -p "$PROJECT" "$@"; }
 dc() { compose --env-file "$ENV_FILE" ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} "$@"; }
@@ -149,6 +166,7 @@ ok "register 201, login 200 with token, me 200, wrong password 401, no token 401
 echo "== 4. not published on the host"
 unpublished=(postgres redis git2)
 [ "$WITH_GIT_SVC" -eq 1 ] && unpublished+=(git-svc)
+# ci-svc publishes the runner port; check 11 looks at it.
 for svc in "${unpublished[@]}"; do
 	cid="$(dc ps -q "$svc")"
 	[ -n "$cid" ] || fail "$svc has no container"
@@ -166,6 +184,7 @@ ok "${unpublished[*]} have no host ports; the gateway only on 127.0.0.1"
 echo "== 5. hardening"
 hardened=(gateway git2 migrate)
 [ "$WITH_GIT_SVC" -eq 1 ] && hardened+=(git-svc)
+[ "$WITH_CI" -eq 1 ] && hardened+=(ci-svc)
 for svc in "${hardened[@]}"; do
 	cid="$(dc ps -a -q "$svc")"
 	[ -n "$cid" ] || fail "$svc has no container"
@@ -250,6 +269,37 @@ if [ "$WITH_GIT_SVC" -eq 1 ]; then
 	git clone -q "$remote" "$TMP/clone" >"$TMP/clone.log" 2>&1 || fail "git clone: $(cat "$TMP/clone.log")"
 	[ "$(git -C "$TMP/clone" rev-parse HEAD)" = "$(git -C "$TMP/src" rev-parse HEAD)" ] || fail "the clone has another HEAD than the push"
 	ok "push and clone through the gateway; no or wrong credentials 401 with a challenge; another owner 404"
+fi
+
+if [ "$WITH_CI" -eq 1 ]; then
+	echo "== 11. ci-svc"
+	# Without the key, ci-svc must refuse. --no-deps: it checks its settings
+	# before it connects to anything.
+	if out="$(dc run --rm --no-deps -e GIT2_CI_SECRETS_KEY= ci-svc 2>&1)"; then
+		fail "ci-svc started without GIT2_CI_SECRETS_KEY"
+	fi
+	echo "$out" | grep -q GIT2_CI_SECRETS_KEY || fail "ci-svc failed for another reason: $out"
+	health=""
+	for _ in $(seq 1 60); do
+		health="$(dc ps --format '{{.Health}}' ci-svc)"
+		[ "$health" = healthy ] && break
+		sleep 1
+	done
+	[ "$health" = healthy ] || fail "ci-svc health: [$health] (it refuses to start without migrations 003, 006, 007)"
+	cid="$(dc ps -q ci-svc)"
+	published="$(docker inspect -f '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{$p}}@{{.HostIp}} {{end}}{{end}}' "$cid")"
+	[ "$published" = "9091/tcp@127.0.0.1 " ] || fail "ci-svc publishes [$published], want only 9091/tcp on 127.0.0.1"
+	# Check 9 pushed to $user/smoke: git-svc's relay delivers that push to
+	# ci-svc's inbox (git2-codeplane ADR 0014, git2-runner ADR 0010).
+	psql() { dc exec -T postgres psql -U git2 -d git2 -tAc "$1"; }
+	got=""
+	for _ in $(seq 1 30); do
+		got="$(psql "SELECT count(*) FROM ci_svc.inbox WHERE event_type = 'git.v1.RepositoryPushed'")"
+		[ "$got" -ge 1 ] 2>/dev/null && break
+		sleep 1
+	done
+	[ "$got" -ge 1 ] 2>/dev/null || fail "ci-svc never received the push (inbox: [$got]); git_svc.outbox: $(psql 'SELECT event_type, published_at FROM git_svc.outbox')"
+	ok "ci-svc refuses without its key, is healthy with it, publishes only 9091 on 127.0.0.1, and got the push from git-svc"
 fi
 
 if [ "$WITH_TLS" -eq 1 ]; then

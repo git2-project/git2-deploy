@@ -3,6 +3,7 @@ package git2ctl_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"github.com/git2-project/git2-deploy/internal/git2ctl"
 	"io"
@@ -27,7 +28,9 @@ type fakeDocker struct {
 	upErr         bool
 	// containers and volumes answer the project-label queries.
 	containers, volumes string
-	calls               [][]string
+	// ciHealth answers `compose ps --format {{.Health}} ci-svc`.
+	ciHealth string
+	calls    [][]string
 }
 
 func (f *fakeDocker) Run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -44,6 +47,8 @@ func (f *fakeDocker) Run(_ context.Context, name string, args ...string) ([]byte
 		return []byte(f.containers), nil
 	case slices.Equal(args, []string{"volume", "ls", "-q", "--filter", "label=com.docker.compose.project=git2"}):
 		return []byte(f.volumes), nil
+	case slices.Contains(args, "ps") && slices.Contains(args, "ci-svc"):
+		return []byte(f.ciHealth + "\n"), nil
 	case slices.Contains(args, "up"):
 		if f.upErr {
 			return []byte("pull access denied"), errors.New("exit 1")
@@ -405,5 +410,99 @@ func TestPortCheckIgnoresAPermissionError(t *testing.T) {
 	err := git2ctl.Preflight(context.Background(), listenFake{okDocker(), bindErr(syscall.EADDRINUSE)}, t.TempDir(), "git2", c)
 	if err == nil || !strings.Contains(err.Error(), "in use") {
 		t.Fatalf("a port in use: err = %v", err)
+	}
+}
+
+func TestTheCIKeyIs32RandomBytesInBase64(t *testing.T) {
+	a, b := plainConfig(t), plainConfig(t)
+	key, err := base64.StdEncoding.DecodeString(a.Secrets.CISecretsKey)
+	if err != nil || len(key) != 32 {
+		t.Fatalf("ci_secrets_key %q: %d bytes, %v; ci-svc wants 32 in base64", a.Secrets.CISecretsKey, len(key), err)
+	}
+	if a.Secrets.CISecretsKey == b.Secrets.CISecretsKey {
+		t.Fatal("two installs got the same CI key")
+	}
+}
+
+func TestEnvHasTheCIKeyAlwaysAndTheEventSinkOnlyWithCI(t *testing.T) {
+	without, _ := plainConfig(t).Env()
+	if !bytes.Contains(without, []byte("GIT2_CI_SECRETS_KEY=")) || !bytes.Contains(without, []byte("RUNNER_SRC=")) {
+		t.Errorf("env lacks the CI key or the runner source:\n%s", without)
+	}
+	if bytes.Contains(without, []byte("GIT2_GITSVC_EVENT_SINKS")) {
+		t.Errorf("git-svc sends pushes to ci-svc although CI is off:\n%s", without)
+	}
+	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:8080", WithGitSvc: true, WithCI: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, _ := c.Env()
+	if !bytes.Contains(env, []byte("GIT2_GITSVC_EVENT_SINKS=ci-svc:9090=git.v1.RepositoryPushed\n")) {
+		t.Errorf("with CI, git-svc must deliver pushes to ci-svc:\n%s", env)
+	}
+}
+
+func TestCINeedsGitSvc(t *testing.T) {
+	_, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:8080", WithCI: true})
+	if err == nil || !strings.Contains(err.Error(), "--with-git-svc") {
+		t.Fatalf("err = %v; ci-svc without git-svc can never start a pipeline", err)
+	}
+}
+
+func ciConfig(t *testing.T) *git2ctl.Config {
+	t.Helper()
+	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:" + strconv.Itoa(freePort(t)),
+		WithGitSvc: true, WithCI: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestInstallWithCIStartsTheProfileAndWaitsForCISvc(t *testing.T) {
+	d := okDocker()
+	d.ciHealth = "healthy"
+	in, _ := installer(t, d, readyProbe)
+	if err := in.Install(context.Background(), ciConfig(t)); err != nil {
+		t.Fatal(err)
+	}
+	up := d.composeCall("up")
+	if i := slices.Index(up, "ci"); i < 1 || up[i-1] != "--profile" {
+		t.Fatalf("compose up = %v, want --profile ci", up)
+	}
+	if d.composeCall("ps") == nil {
+		t.Fatal("install never asked whether ci-svc is healthy")
+	}
+}
+
+func TestInstallFailsWhenCISvcNeverGetsHealthy(t *testing.T) {
+	d := okDocker()
+	d.ciHealth = "unhealthy"
+	in, _ := installer(t, d, readyProbe)
+	err := in.Install(context.Background(), ciConfig(t))
+	if err == nil || !strings.Contains(err.Error(), "ci-svc") {
+		t.Fatalf("err = %v, want a failure naming ci-svc", err)
+	}
+}
+
+func TestCIPublishesTheRunnerPort(t *testing.T) {
+	if !slices.Contains(ciConfig(t).Ports(), git2ctl.RunnerPort) {
+		t.Fatal("preflight would not see a busy runner port")
+	}
+	if slices.Contains(plainConfig(t).Ports(), git2ctl.RunnerPort) {
+		t.Fatal("an instance without CI checks the runner port")
+	}
+}
+
+// git2 core needs the address users type for clone URLs, and refuses to
+// start in prod without it (git2 a0892ab, dash-api).
+func TestEnvAlwaysHasTheExternalURL(t *testing.T) {
+	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://localhost:8080"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, _ := c.Env()
+	if !bytes.Contains(env, []byte("GIT2_EXTERNAL_URL=http://localhost:8080\n")) {
+		t.Fatalf("plain-HTTP env lacks GIT2_EXTERNAL_URL:\n%s", env)
 	}
 }
