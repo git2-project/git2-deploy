@@ -23,13 +23,16 @@ const ConfigVersion = 1
 // Default sources until the image pipeline (WBS-13.4) publishes images:
 // Compose builds from these Git URLs.
 // Codeplane v0.4.0 is the first with what ci-svc calls (CommitService.GetArchive)
-// and with the outbox relay that delivers pushes to it. git2-runner has no
-// tags yet, so it builds from main.
+// and with the outbox relay that delivers pushes to it.
 const (
 	DefaultGit2Src      = "https://github.com/git2-project/git2.git#dev/main"
 	DefaultCodeplaneSrc = "https://github.com/git2-project/git2-codeplane.git#v0.4.0"
-	DefaultRunnerSrc    = "https://github.com/git2-project/git2-runner.git#main"
 )
+
+// DefaultCISvcImage is git2-runner's published ci-svc (git2-runner#60), the
+// first build of main with `ci-svc health` and artifacts. git2-runner has no
+// release tag yet, so it is pinned by commit rather than to the moving :main.
+const DefaultCISvcImage = "ghcr.io/git2-project/ci-svc:sha-95e6ae8"
 
 // ciEventSinks makes git-svc deliver every push to ci-svc's internal port
 // (git2-codeplane ADR 0014), which starts the pipelines.
@@ -56,7 +59,10 @@ type Config struct {
 type Source struct {
 	Git2      string `yaml:"git2"`
 	Codeplane string `yaml:"codeplane"`
-	Runner    string `yaml:"runner,omitempty"`
+	// Runner, when set, builds ci-svc from this git2-runner source
+	// (compose.ci-build.yaml) instead of pulling CISvcImage.
+	Runner     string `yaml:"runner,omitempty"`
+	CISvcImage string `yaml:"ci_svc_image,omitempty"`
 }
 
 type Secrets struct {
@@ -79,6 +85,7 @@ type InstallOptions struct {
 	Git2Src      string
 	CodeplaneSrc string
 	RunnerSrc    string
+	CISvcImage   string
 }
 
 // NewConfig checks the options and generates the secrets.
@@ -101,7 +108,7 @@ func NewConfig(o InstallOptions) (*Config, error) {
 		WithGitSvc:  o.WithGitSvc,
 		WithCI:      o.WithCI,
 		Source: Source{Git2: or(o.Git2Src, DefaultGit2Src), Codeplane: or(o.CodeplaneSrc, DefaultCodeplaneSrc),
-			Runner: or(o.RunnerSrc, DefaultRunnerSrc)},
+			Runner: o.RunnerSrc, CISvcImage: or(o.CISvcImage, DefaultCISvcImage)},
 	}
 	// ci-svc reads .git2-ci.yml and each job's files from git-svc: without
 	// it no pipeline can ever start.
@@ -198,7 +205,10 @@ func (c *Config) Env() ([]byte, error) {
 		{"GIT2_CI_SECRETS_KEY", c.Secrets.CISecretsKey},
 		{"GIT2_SRC", c.Source.Git2},
 		{"CODEPLANE_SRC", c.Source.Codeplane},
-		{"RUNNER_SRC", c.Source.Runner},
+		{"GIT2_CISVC_IMAGE", c.Source.CISvcImage},
+	}
+	if c.Source.Runner != "" {
+		vars = append(vars, [2]string{"RUNNER_SRC", c.Source.Runner})
 	}
 	if c.WithCI {
 		vars = append(vars, [2]string{"GIT2_GITSVC_EVENT_SINKS", ciEventSinks})

@@ -144,7 +144,65 @@ func TestUpgradeAddsAMissingCIKeyAndKeepsTheOtherSecrets(t *testing.T) {
 	if after.Secrets.PostgresPassword != before.Secrets.PostgresPassword || after.Secrets.JWTSecret != before.Secrets.JWTSecret {
 		t.Fatal("upgrade changed a secret the volumes were created with")
 	}
-	if after.Source.Runner == "" {
-		t.Fatal("upgrade left the runner source empty")
+	if after.Source.CISvcImage != git2ctl.DefaultCISvcImage {
+		t.Fatalf("upgrade left ci_svc_image %q, want the default", after.Source.CISvcImage)
+	}
+}
+
+// Moving to a source builds ci-svc; moving to an image stops building it.
+func TestUpgradeMovesCISvcBetweenSourceAndImage(t *testing.T) {
+	in, _, _ := installed(t)
+	const src = "https://github.com/git2-project/git2-runner.git#main"
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{RunnerSrc: src}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := git2ctl.LoadConfig(in.Dir); c.Source.Runner != src {
+		t.Fatalf("runner = %q, want %s", c.Source.Runner, src)
+	}
+	const img = "ghcr.io/git2-project/ci-svc:0.5.0"
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{CISvcImage: img}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := git2ctl.LoadConfig(in.Dir); c.Source.Runner != "" || c.Source.CISvcImage != img {
+		t.Fatalf("source = %+v, want image %s and no runner source", c.Source, img)
+	}
+	err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{RunnerSrc: src, CISvcImage: img})
+	if err == nil {
+		t.Fatal("both a runner source and an image were accepted")
+	}
+}
+
+// git2-runner deploy.md §5: turning CI on replays every push still pending in
+// git_svc.outbox, and each with a .git2-ci.yml starts a pipeline.
+func TestUpgradeWarnsWhenItTurnsCIOn(t *testing.T) {
+	in, d, _ := installed(t)
+	c, err := git2ctl.LoadConfig(in.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.WithCI = true
+	raw, err := c.YAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(in.Dir, git2ctl.ConfigFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.ciHealth, d.pendingPushes = "healthy", "3"
+	var out strings.Builder
+	in.Out = &out
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "3 pushes") {
+		t.Fatalf("no outbox warning in:\n%s", out.String())
+	}
+	d.ciContainer = "0123abcd\n"
+	out.Reset()
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "outbox") {
+		t.Fatalf("warned although ci-svc already exists:\n%s", out.String())
 	}
 }

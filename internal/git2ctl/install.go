@@ -69,6 +69,12 @@ func (in *Installer) Install(ctx context.Context, c *Config) error {
 		return err
 	}
 	fmt.Fprintln(in.Out, "Open it to create the first administrator.")
+	if c.WithCI {
+		// Until the console has a runners screen (git2#36), a token comes
+		// from ci-svc itself (git2-runner docs/api/runners.md).
+		fmt.Fprintf(in.Out, "To add a build machine, make a one-time runner token (valid 1 h):\n"+
+			"  docker compose -p %s exec ci-svc /usr/local/bin/ci-svc registration-token -description build-01\n", in.Project)
+	}
 	return nil
 }
 
@@ -154,6 +160,9 @@ func composeArgs(dir, project string, c *Config) []string {
 		args = append(args, "--profile", "git-svc")
 	}
 	if c.WithCI {
+		if c.Source.Runner != "" {
+			args = append(args, "-f", filepath.Join(cd, "compose.ci-build.yaml"))
+		}
 		args = append(args, "--profile", "ci")
 	}
 	return args
