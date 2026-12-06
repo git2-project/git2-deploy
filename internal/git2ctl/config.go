@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -33,6 +34,21 @@ const (
 // first build of main with `ci-svc health` and artifacts. git2-runner has no
 // release tag yet, so it is pinned by commit rather than to the moving :main.
 const DefaultCISvcImage = "ghcr.io/git2-project/ci-svc:sha-95e6ae8"
+
+// legacyDefaultRunnerSrc is what git2ctl before #35 wrote into every
+// git2.yaml as source.runner. It meant "where ci-svc comes from", not "build
+// it", so Upgrade drops it and the instance moves to DefaultCISvcImage.
+const legacyDefaultRunnerSrc = "https://github.com/git2-project/git2-runner.git#main"
+
+// errBuildOrPull: ci-svc is either built from a source or pulled, never both.
+var errBuildOrPull = errors.New("give --runner-src (build ci-svc) or --ci-image (pull it), not both")
+
+func checkCISvcSource(runnerSrc, image string) error {
+	if runnerSrc != "" && image != "" {
+		return errBuildOrPull
+	}
+	return nil
+}
 
 // ciEventSinks makes git-svc deliver every push to ci-svc's internal port
 // (git2-codeplane ADR 0014), which starts the pipelines.
@@ -77,11 +93,13 @@ type Secrets struct {
 
 // InstallOptions are what the operator chooses on the command line.
 type InstallOptions struct {
-	ExternalURL  string
-	TLSDir       string
-	HTTPPort     int // 0: 80 with TLS, the URL's port without
-	WithGitSvc   bool
-	WithCI       bool
+	ExternalURL string
+	TLSDir      string
+	HTTPPort    int // 0: 80 with TLS, the URL's port without
+	WithGitSvc  bool
+	// WithCI nil: CI runs whenever git-svc does (the default). Set: as
+	// asked, and true without git-svc is refused.
+	WithCI       *bool
 	Git2Src      string
 	CodeplaneSrc string
 	RunnerSrc    string
@@ -101,18 +119,25 @@ func NewConfig(o InstallOptions) (*Config, error) {
 			return nil, err
 		}
 	}
+	if err := checkCISvcSource(o.RunnerSrc, o.CISvcImage); err != nil {
+		return nil, err
+	}
+	withCI := o.WithGitSvc
+	if o.WithCI != nil {
+		withCI = *o.WithCI
+	}
 	c := &Config{
 		Version:     ConfigVersion,
 		ExternalURL: u.Scheme + "://" + u.Host,
 		TLSDir:      o.TLSDir,
 		WithGitSvc:  o.WithGitSvc,
-		WithCI:      o.WithCI,
+		WithCI:      withCI,
 		Source: Source{Git2: or(o.Git2Src, DefaultGit2Src), Codeplane: or(o.CodeplaneSrc, DefaultCodeplaneSrc),
 			Runner: o.RunnerSrc, CISvcImage: or(o.CISvcImage, DefaultCISvcImage)},
 	}
 	// ci-svc reads .git2-ci.yml and each job's files from git-svc: without
 	// it no pipeline can ever start.
-	if o.WithCI && !o.WithGitSvc {
+	if withCI && !o.WithGitSvc {
 		return nil, fmt.Errorf("--with-ci needs --with-git-svc: ci-svc reads the pipelines from git-svc")
 	}
 	switch u.Scheme {

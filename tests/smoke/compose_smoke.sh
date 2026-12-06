@@ -3,7 +3,9 @@
 # compose_smoke.sh — bring up compose/compose.yaml in a throwaway project and
 # check every promise the Compose stack makes (docs/design/compose.md):
 #
-#   1. It refuses to start without its secrets.
+#   1. It refuses to start without its secrets. Rendered only: ci-svc's
+#      runner port binds 127.0.0.1 without TLS and 0.0.0.0, with the
+#      certificate, only with compose.tls.yaml.
 #   2. `up` starts PostgreSQL, Redis, git2 and the gateway; migrations run
 #      first, once.
 #   3. Sign-in works end to end through the gateway: register, log in, call
@@ -139,6 +141,19 @@ for secret in POSTGRES_PASSWORD JWT_SECRET; do
 done
 compose --env-file "$ENV_FILE" config -q || fail "compose rejects the complete env file"
 ok "config refuses empty POSTGRES_PASSWORD and JWT_SECRET"
+# Rendered only, nothing starts: the runner port binds 0.0.0.0 by default
+# only with compose.tls.yaml, which also gives ci-svc the certificate.
+grep -v '^GIT2_RUNNER_BIND=' "$ENV_FILE" >"$TMP/env.render"
+printf 'GIT2_TLS_DIR=%s\nGIT2_EXTERNAL_URL=https://127.0.0.1\n' "$TMP" >>"$TMP/env.render"
+runner_bind() {
+	compose --env-file "$TMP/env.render" --profile git-svc --profile ci "$@" config --format json |
+		python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["ci-svc"]; print(" ".join(p.get("host_ip","") for p in s["ports"]), bool(s.get("environment",{}).get("GIT2_CISVC_RUNNER_TLS_CERT")))'
+}
+got="$(runner_bind -f "$COMPOSE_DIR/compose.yaml")" || fail "render compose.yaml with --profile ci"
+[ "$got" = "127.0.0.1 False" ] || fail "without TLS the runner port renders as [$got], want 127.0.0.1 and no certificate"
+got="$(runner_bind -f "$COMPOSE_DIR/compose.yaml" -f "$COMPOSE_DIR/compose.tls.yaml")" || fail "render compose.tls.yaml with --profile ci"
+[ "$got" = "0.0.0.0 True" ] || fail "with TLS the runner port renders as [$got], want only 0.0.0.0 with the certificate"
+ok "runner port: 127.0.0.1 in plain text, 0.0.0.0 only with TLS"
 
 echo "== 2. up"
 dc up -d --build --quiet-pull >"$TMP/up.log" 2>&1 || fail "docker compose up: $(tail -20 "$TMP/up.log")"

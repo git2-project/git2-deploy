@@ -59,8 +59,8 @@ func LoadConfig(dir string) (*Config, error) {
 // answers as install does. Nothing is written if git2.yaml cannot be read
 // or Docker is not usable.
 func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
-	if o.RunnerSrc != "" && o.CISvcImage != "" {
-		return errors.New("give --runner-src (build ci-svc) or --ci-image (pull it), not both")
+	if err := checkCISvcSource(o.RunnerSrc, o.CISvcImage); err != nil {
+		return err
 	}
 	c, err := LoadConfig(in.Dir)
 	if err != nil {
@@ -68,6 +68,9 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	}
 	if err := checkDocker(ctx, in.Run); err != nil {
 		return err
+	}
+	if c.Source.Runner == legacyDefaultRunnerSrc {
+		c.Source.Runner = ""
 	}
 	c.Source = Source{Git2: or(o.Git2Src, c.Source.Git2), Codeplane: or(o.CodeplaneSrc, c.Source.Codeplane),
 		Runner: or(o.RunnerSrc, c.Source.Runner), CISvcImage: or(o.CISvcImage, or(c.Source.CISvcImage, DefaultCISvcImage))}
@@ -104,20 +107,21 @@ const pendingPushesSQL = "SELECT count(*) FROM git_svc.outbox WHERE published_at
 
 // warnCIReplay warns when this upgrade starts ci-svc for the first time:
 // git-svc then delivers every push still pending in its outbox, and each
-// one with a .git2-ci.yml starts a pipeline. It only warns; a failed count
-// still prints the warning with the query.
+// one with a .git2-ci.yml starts a pipeline. It only warns. If Compose cannot
+// say whether ci-svc exists it stays quiet; a failed count still prints the
+// warning with the query.
 func (in *Installer) warnCIReplay(ctx context.Context, c *Config) {
 	base := composeArgs(in.Dir, in.Project, c)
 	if out, err := in.Run.Run(ctx, "docker", append(base, "ps", "-a", "-q", "ci-svc")...); err != nil || strings.TrimSpace(string(out)) != "" {
 		return
 	}
-	count := "every"
+	count := "all"
 	psql := append(base, "exec", "-T", "postgres", "psql", "-U", "git2", "-d", "git2", "-tAc", pendingPushesSQL)
 	if out, err := in.Run.Run(ctx, "docker", psql...); err == nil {
 		if n := strings.TrimSpace(string(out)); n != "" {
 			count = n
 		}
 	}
-	fmt.Fprintf(in.Out, "CI is turned on: git-svc now delivers %s pushes pending in git_svc.outbox to ci-svc, "+
+	fmt.Fprintf(in.Out, "CI is turned on: git-svc now delivers %s pending pushes in git_svc.outbox to ci-svc, "+
 		"and each with a .git2-ci.yml starts a pipeline. Count them with: %s\n", count, pendingPushesSQL)
 }

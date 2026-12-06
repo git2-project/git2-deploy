@@ -70,7 +70,7 @@ func install(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	fs.StringVar(&o.TLSDir, "tls-dir", "", "directory with fullchain.pem and privkey.pem (required for https)")
 	fs.IntVar(&o.HTTPPort, "http-port", 0, "with https: the plain-HTTP port that redirects (default 80)")
 	fs.BoolVar(&o.WithGitSvc, "with-git-svc", true, "run git-svc, the Git engine (Git over HTTPS); false for an instance without Git")
-	fs.BoolVar(&o.WithCI, "with-ci", true, "run ci-svc, the CI service (needs --with-git-svc; off by itself without it); runners are installed on build hosts")
+	withCI := fs.Bool("with-ci", true, "run ci-svc, the CI service (needs --with-git-svc; off by itself without it); runners are installed on build hosts")
 	fs.StringVar(&o.Git2Src, "git2-src", "", "git2 source to build from (default "+git2ctl.DefaultGit2Src+")")
 	fs.StringVar(&o.CodeplaneSrc, "codeplane-src", "", "git2-codeplane source to build from (default "+git2ctl.DefaultCodeplaneSrc+")")
 	fs.StringVar(&o.CISvcImage, "ci-image", "", "ci-svc image to pull (default "+git2ctl.DefaultCISvcImage+")")
@@ -78,13 +78,9 @@ func install(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	// CI is on by default, but needs git-svc: --with-git-svc=false alone
-	// turns it off; only an explicit --with-ci with it is an error.
-	if !o.WithGitSvc && !flagSet(fs, "with-ci") {
-		o.WithCI = false
-	}
-	if o.RunnerSrc != "" && o.CISvcImage != "" {
-		return errors.New("give --runner-src (build ci-svc) or --ci-image (pull it), not both")
+	// Unset: NewConfig runs CI whenever git-svc runs.
+	if flagSet(fs, "with-ci") {
+		o.WithCI = withCI
 	}
 	if o.ExternalURL == "" {
 		fs.Usage()

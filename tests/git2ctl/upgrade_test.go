@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -194,7 +195,7 @@ func TestUpgradeWarnsWhenItTurnsCIOn(t *testing.T) {
 	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "3 pushes") {
+	if !strings.Contains(out.String(), "3 pending pushes") {
 		t.Fatalf("no outbox warning in:\n%s", out.String())
 	}
 	d.ciContainer = "0123abcd\n"
@@ -204,5 +205,50 @@ func TestUpgradeWarnsWhenItTurnsCIOn(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "outbox") {
 		t.Fatalf("warned although ci-svc already exists:\n%s", out.String())
+	}
+}
+
+func TestUpgradeWithoutCIDoesNotAskTheOutbox(t *testing.T) {
+	in, d, _ := installed(t)
+	var out strings.Builder
+	in.Out = &out
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "outbox") || d.composeCall("psql") != nil {
+		t.Fatalf("an instance without CI was asked about its outbox:\n%s", out.String())
+	}
+}
+
+// A git2.yaml written by git2ctl before #35, verbatim in shape: it has the
+// old default source.runner and no ci_svc_image. It must move to the
+// pinned image, not keep building ci-svc from git2-runner main.
+func TestUpgradeMovesAPre35InstallToTheImage(t *testing.T) {
+	in, _, before := installed(t)
+	old := "version: 1\n" +
+		"external_url: " + before.ExternalURL + "\n" +
+		"http_port: " + strconv.Itoa(before.HTTPPort) + "\n" +
+		"with_git_svc: false\n" +
+		"with_ci: false\n" +
+		"source:\n" +
+		"  git2: https://github.com/git2-project/git2.git#dev/main\n" +
+		"  codeplane: https://github.com/git2-project/git2-codeplane.git#v0.4.0\n" +
+		"  runner: https://github.com/git2-project/git2-runner.git#main\n" +
+		"secrets:\n" +
+		"  postgres_password: " + before.Secrets.PostgresPassword + "\n" +
+		"  jwt_secret: " + before.Secrets.JWTSecret + "\n" +
+		"  ci_secrets_key: " + before.Secrets.CISecretsKey + "\n"
+	if err := os.WriteFile(filepath.Join(in.Dir, git2ctl.ConfigFile), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := git2ctl.LoadConfig(in.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Source.Runner != "" || after.Source.CISvcImage != git2ctl.DefaultCISvcImage {
+		t.Fatalf("source = %+v, want the default image and no runner source", after.Source)
 	}
 }
