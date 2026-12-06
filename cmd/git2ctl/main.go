@@ -70,8 +70,10 @@ func install(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	fs.StringVar(&o.TLSDir, "tls-dir", "", "directory with fullchain.pem and privkey.pem (required for https)")
 	fs.IntVar(&o.HTTPPort, "http-port", 0, "with https: the plain-HTTP port that redirects (default 80)")
 	fs.BoolVar(&o.WithGitSvc, "with-git-svc", true, "run git-svc, the Git engine (Git over HTTPS); false for an instance without Git")
+	fs.BoolVar(&o.WithCI, "with-ci", false, "run ci-svc, the CI service (needs --with-git-svc); runners are installed on build hosts")
 	fs.StringVar(&o.Git2Src, "git2-src", "", "git2 source to build from (default "+git2ctl.DefaultGit2Src+")")
 	fs.StringVar(&o.CodeplaneSrc, "codeplane-src", "", "git2-codeplane source to build from (default "+git2ctl.DefaultCodeplaneSrc+")")
+	fs.StringVar(&o.RunnerSrc, "runner-src", "", "git2-runner source to build ci-svc from (default "+git2ctl.DefaultRunnerSrc+")")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -103,6 +105,7 @@ func upgrade(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	timeout := fs.Duration("timeout", git2ctl.DefaultReadyTimeout, "how long to wait for git2 to answer")
 	fs.StringVar(&o.Git2Src, "git2-src", "", "move git2 to this source (default: keep the one in git2.yaml)")
 	fs.StringVar(&o.CodeplaneSrc, "codeplane-src", "", "move git2-codeplane to this source, e.g. a newer tag (default: keep)")
+	fs.StringVar(&o.RunnerSrc, "runner-src", "", "move git2-runner to this source (default: keep)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

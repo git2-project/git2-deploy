@@ -109,3 +109,42 @@ func TestUpgradeWritesNothingWithoutDocker(t *testing.T) {
 		t.Fatal("git2.yaml changed although nothing could run")
 	}
 }
+
+// An instance installed before CI existed has no CI key in git2.yaml.
+// Upgrade adds one and keeps every other secret.
+func TestUpgradeAddsAMissingCIKeyAndKeepsTheOtherSecrets(t *testing.T) {
+	in, _, before := installed(t)
+	path := filepath.Join(in.Dir, git2ctl.ConfigFile)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.Contains(line, "ci_secrets_key") && !strings.Contains(line, "with_ci") && !strings.Contains(line, "runner:") {
+			old = append(old, line)
+		}
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(old, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := git2ctl.LoadConfig(in.Dir); err != nil || c.Secrets.CISecretsKey != "" {
+		t.Fatalf("an old git2.yaml must still load, without a CI key: %v", err)
+	}
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := git2ctl.LoadConfig(in.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Secrets.CISecretsKey == "" {
+		t.Fatal("upgrade left the instance without a CI key")
+	}
+	if after.Secrets.PostgresPassword != before.Secrets.PostgresPassword || after.Secrets.JWTSecret != before.Secrets.JWTSecret {
+		t.Fatal("upgrade changed a secret the volumes were created with")
+	}
+	if after.Source.Runner == "" {
+		t.Fatal("upgrade left the runner source empty")
+	}
+}

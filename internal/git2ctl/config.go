@@ -5,6 +5,7 @@ package git2ctl
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -21,10 +22,18 @@ const ConfigVersion = 1
 
 // Default sources until the image pipeline (WBS-13.4) publishes images:
 // Compose builds from these Git URLs.
+// Codeplane v0.4.0 is the first with what ci-svc calls (CommitService.GetArchive)
+// and with the outbox relay that delivers pushes to it. git2-runner has no
+// tags yet, so it builds from main.
 const (
 	DefaultGit2Src      = "https://github.com/git2-project/git2.git#dev/main"
-	DefaultCodeplaneSrc = "https://github.com/git2-project/git2-codeplane.git#v0.2.0"
+	DefaultCodeplaneSrc = "https://github.com/git2-project/git2-codeplane.git#v0.4.0"
+	DefaultRunnerSrc    = "https://github.com/git2-project/git2-runner.git#main"
 )
+
+// ciEventSinks makes git-svc deliver every push to ci-svc's internal port
+// (git2-codeplane ADR 0014), which starts the pipelines.
+const ciEventSinks = "ci-svc:9090=git.v1.RepositoryPushed"
 
 // Config is git2.yaml: everything an instance needs, in the one file the
 // operator edits and the backup keeps (FR-70). It holds the secrets, so it
@@ -34,22 +43,30 @@ type Config struct {
 	ExternalURL string `yaml:"external_url"` // what users type
 	// TLSDir holds fullchain.pem and privkey.pem. Empty: plain HTTP, which
 	// is allowed only on loopback (NFR-04).
-	TLSDir     string  `yaml:"tls_dir,omitempty"`
-	HTTPPort   int     `yaml:"http_port"`            // plain HTTP; with TLS only the redirect
-	HTTPSPort  int     `yaml:"https_port,omitempty"` // with TLS
-	WithGitSvc bool    `yaml:"with_git_svc"`
-	Source     Source  `yaml:"source"`
-	Secrets    Secrets `yaml:"secrets"`
+	TLSDir     string `yaml:"tls_dir,omitempty"`
+	HTTPPort   int    `yaml:"http_port"`            // plain HTTP; with TLS only the redirect
+	HTTPSPort  int    `yaml:"https_port,omitempty"` // with TLS
+	WithGitSvc bool   `yaml:"with_git_svc"`
+	// WithCI runs ci-svc (the `ci` Compose profile). Runners run elsewhere.
+	WithCI  bool    `yaml:"with_ci"`
+	Source  Source  `yaml:"source"`
+	Secrets Secrets `yaml:"secrets"`
 }
 
 type Source struct {
 	Git2      string `yaml:"git2"`
 	Codeplane string `yaml:"codeplane"`
+	Runner    string `yaml:"runner,omitempty"`
 }
 
 type Secrets struct {
 	PostgresPassword string `yaml:"postgres_password"`
 	JWTSecret        string `yaml:"jwt_secret"`
+	// CISecretsKey encrypts every CI secret (git2-runner A-05). It is
+	// generated even without CI, so git2.yaml, and so every backup, has it
+	// before the first secret is stored. Empty only in a git2.yaml written
+	// before CI existed; Upgrade fills it in.
+	CISecretsKey string `yaml:"ci_secrets_key,omitempty"`
 }
 
 // InstallOptions are what the operator chooses on the command line.
@@ -58,8 +75,10 @@ type InstallOptions struct {
 	TLSDir       string
 	HTTPPort     int // 0: 80 with TLS, the URL's port without
 	WithGitSvc   bool
+	WithCI       bool
 	Git2Src      string
 	CodeplaneSrc string
+	RunnerSrc    string
 }
 
 // NewConfig checks the options and generates the secrets.
@@ -80,7 +99,14 @@ func NewConfig(o InstallOptions) (*Config, error) {
 		ExternalURL: u.Scheme + "://" + u.Host,
 		TLSDir:      o.TLSDir,
 		WithGitSvc:  o.WithGitSvc,
-		Source:      Source{Git2: or(o.Git2Src, DefaultGit2Src), Codeplane: or(o.CodeplaneSrc, DefaultCodeplaneSrc)},
+		WithCI:      o.WithCI,
+		Source: Source{Git2: or(o.Git2Src, DefaultGit2Src), Codeplane: or(o.CodeplaneSrc, DefaultCodeplaneSrc),
+			Runner: or(o.RunnerSrc, DefaultRunnerSrc)},
+	}
+	// ci-svc reads .git2-ci.yml and each job's files from git-svc: without
+	// it no pipeline can ever start.
+	if o.WithCI && !o.WithGitSvc {
+		return nil, fmt.Errorf("--with-ci needs --with-git-svc: ci-svc reads the pipelines from git-svc")
 	}
 	switch u.Scheme {
 	case "https":
@@ -114,18 +140,28 @@ func NewConfig(o InstallOptions) (*Config, error) {
 	if c.Secrets.JWTSecret, err = randomHex(32); err != nil {
 		return nil, err
 	}
+	if c.Secrets.CISecretsKey, err = newCIKey(); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
 // TLS reports whether the gateway terminates TLS.
 func (c *Config) TLS() bool { return c.TLSDir != "" }
 
+// RunnerPort is ci-svc's runner port on loopback (compose.yaml's default).
+const RunnerPort = 9091
+
 // Ports are the host ports the instance publishes.
 func (c *Config) Ports() []int {
+	ports := []int{c.HTTPPort}
 	if c.TLS() {
-		return []int{c.HTTPSPort, c.HTTPPort}
+		ports = []int{c.HTTPSPort, c.HTTPPort}
 	}
-	return []int{c.HTTPPort}
+	if c.WithCI {
+		ports = append(ports, RunnerPort)
+	}
+	return ports
 }
 
 // bind is the host address the gateway listens on: every interface with
@@ -156,13 +192,19 @@ func (c *Config) Env() ([]byte, error) {
 		{"POSTGRES_PASSWORD", c.Secrets.PostgresPassword},
 		{"JWT_SECRET", c.Secrets.JWTSecret},
 		{"GIT2_BIND", c.bind()},
+		// git2 core builds clone URLs from it and needs it in prod.
+		{"GIT2_EXTERNAL_URL", c.ExternalURL},
 		{"GIT2_HTTP_PORT", strconv.Itoa(c.HTTPPort)},
+		{"GIT2_CI_SECRETS_KEY", c.Secrets.CISecretsKey},
 		{"GIT2_SRC", c.Source.Git2},
 		{"CODEPLANE_SRC", c.Source.Codeplane},
+		{"RUNNER_SRC", c.Source.Runner},
+	}
+	if c.WithCI {
+		vars = append(vars, [2]string{"GIT2_GITSVC_EVENT_SINKS", ciEventSinks})
 	}
 	if c.TLS() {
 		vars = append(vars,
-			[2]string{"GIT2_EXTERNAL_URL", c.ExternalURL},
 			[2]string{"GIT2_TLS_DIR", c.TLSDir},
 			[2]string{"GIT2_HTTPS_PORT", strconv.Itoa(c.HTTPSPort)})
 	}
@@ -202,6 +244,16 @@ func randomHex(n int) (string, error) {
 		return "", fmt.Errorf("generate secret: %w", err)
 	}
 	return hex.EncodeToString(b), nil
+}
+
+// newCIKey is what ci-svc wants in GIT2_CI_SECRETS_KEY: 32 random bytes in
+// standard base64 (git2-runner docs/api/config.md).
+func newCIKey() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate secret: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(b), nil
 }
 
 func or(v, fallback string) string {
