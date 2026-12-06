@@ -69,7 +69,9 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	if err := checkDocker(ctx, in.Run); err != nil {
 		return err
 	}
-	if c.Source.Runner == legacyDefaultRunnerSrc {
+	// Only a git2.yaml from before #35 has no ci_svc_image; a newer one with
+	// this runner source chose to build from main.
+	if c.Source.Runner == legacyDefaultRunnerSrc && c.Source.CISvcImage == "" {
 		c.Source.Runner = ""
 	}
 	c.Source = Source{Git2: or(o.Git2Src, c.Source.Git2), Codeplane: or(o.CodeplaneSrc, c.Source.Codeplane),

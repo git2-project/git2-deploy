@@ -252,3 +252,25 @@ func TestUpgradeMovesAPre35InstallToTheImage(t *testing.T) {
 		t.Fatalf("source = %+v, want the default image and no runner source", after.Source)
 	}
 }
+
+// A build from git2-runner main chosen after #35 is not the legacy default.
+func TestUpgradeKeepsADeliberateBuildFromMain(t *testing.T) {
+	const src = "https://github.com/git2-project/git2-runner.git#main"
+	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:" + strconv.Itoa(freePort(t)),
+		WithGitSvc: true, RunnerSrc: src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := okDocker()
+	d.ciHealth, d.ciContainer = "healthy", "0123abcd\n"
+	in, _ := installer(t, d, readyProbe)
+	if err := in.Install(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := git2ctl.LoadConfig(in.Dir); after.Source.Runner != src {
+		t.Fatalf("runner = %q, want the chosen %s kept", after.Source.Runner, src)
+	}
+}
