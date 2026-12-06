@@ -232,7 +232,9 @@ if [ "$WITH_GIT_SVC" -eq 1 ]; then
 	src="${CODEPLANE_SRC:-$ROOT/../git2-codeplane}"
 	[ -d "$src/proto" ] || fail "--with-git-svc needs CODEPLANE_SRC to be a local checkout with proto/"
 	# Owned by the smoke user, so check 9 can push to it as that user.
-	out="$(docker run --rm --network "${PROJECT}_default" -v "$src/proto:/proto:ro" \
+	# MSYS_NO_PATHCONV: Git Bash on Windows would rewrite /proto into a
+	# Windows path; other shells ignore the variable.
+	out="$(MSYS_NO_PATHCONV=1 docker run --rm --network "${PROJECT}_default" -v "$src/proto:/proto:ro" \
 		fullstorydev/grpcurl:v1.9.3 -plaintext -import-path /proto -proto git/v1/repository.proto \
 		-d "{\"owner_id\":\"$uid\",\"name\":\"smoke\"}" \
 		git-svc:9090 git.v1.RepositoryService/CreateRepository 2>&1)" || fail "CreateRepository: $out"
