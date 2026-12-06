@@ -25,7 +25,8 @@
 #  10. With --with-tls (compose.tls.yaml, a throwaway self-signed
 #      certificate): HTTPS with HSTS, TLS 1.1 refused, plain HTTP 308 to
 #      GIT2_EXTERNAL_URL with path and query; with --with-git-svc, git
-#      lists the repository over HTTPS.
+#      lists the repository over HTTPS; with --with-ci, the runner port
+#      answers TLS (ALPN h2) with the instance certificate.
 #  11. With --with-ci (needs --with-git-svc): ci-svc refuses to start
 #      without GIT2_CI_SECRETS_KEY, gets healthy with it (so migrations 003,
 #      006 and 007 are applied), publishes only the runner port 9091 on
@@ -308,6 +309,7 @@ if [ "$WITH_TLS" -eq 1 ]; then
 	echo "== 10. TLS"
 	tls_port=$((PORT + 1))
 	redirect_port=$((PORT + 2))
+	runner_tls_port=$((PORT + 3))
 	external="https://127.0.0.1:$tls_port"
 	mkdir -p "$TMP/tls"
 	openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
@@ -322,12 +324,15 @@ if [ "$WITH_TLS" -eq 1 ]; then
 		echo "GIT2_HTTPS_PORT=$tls_port"
 		echo "GIT2_HTTP_PORT=$redirect_port"
 		echo "GIT2_BIND=127.0.0.1"
+		echo "GIT2_RUNNER_BIND=127.0.0.1"
 	} >>"$TMP/env.tls"
 	dct() {
 		compose --env-file "$TMP/env.tls" ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \
 			-f "$COMPOSE_DIR/compose.yaml" -f "$COMPOSE_DIR/compose.tls.yaml" "$@"
 	}
-	dct up -d gateway >"$TMP/tls-up.log" 2>&1 || fail "up with compose.tls.yaml: $(tail -20 "$TMP/tls-up.log")"
+	tls_services=(gateway)
+	[ "$WITH_CI" -eq 1 ] && tls_services+=(ci-svc)
+	dct up -d "${tls_services[@]}" >"$TMP/tls-up.log" 2>&1 || fail "up with compose.tls.yaml: $(tail -20 "$TMP/tls-up.log")"
 	tcurl() { curl -sS --cacert "$TMP/tls/fullchain.pem" "$@"; }
 	for _ in $(seq 1 60); do
 		[ "$(tcurl -o /dev/null -w '%{http_code}' "$external/api/auth/me" 2>/dev/null || true)" = 401 ] && break
@@ -347,6 +352,22 @@ if [ "$WITH_TLS" -eq 1 ]; then
 	fi
 	git_note=""
 	[ "$WITH_GIT_SVC" -eq 1 ] && git_note="; git lists the repository over HTTPS"
+	if [ "$WITH_CI" -eq 1 ]; then
+		# The runner port answers TLS with the instance certificate, so a
+		# runner registering with -url https://<host>:9091 can verify it.
+		runner_ok=0
+		for _ in $(seq 1 60); do
+			if openssl s_client -connect "127.0.0.1:$runner_tls_port" -servername localhost \
+				-CAfile "$TMP/tls/fullchain.pem" -verify_return_error -alpn h2 </dev/null >"$TMP/runner-tls.log" 2>&1; then
+				runner_ok=1
+				break
+			fi
+			sleep 1
+		done
+		[ "$runner_ok" -eq 1 ] || fail "the runner port does not answer TLS with the instance certificate: $(tail -5 "$TMP/runner-tls.log")"
+		grep -q 'ALPN protocol: h2' "$TMP/runner-tls.log" || fail "the runner port does not offer HTTP/2 over TLS: $(grep -i alpn "$TMP/runner-tls.log")"
+		git_note="$git_note; the runner port serves TLS with the instance certificate"
+	fi
 	ok "HTTPS with HSTS; TLS 1.1 refused; plain HTTP 308 to $external$git_note"
 fi
 

@@ -211,13 +211,12 @@ services:
   # start until git2's migrations 003, 006 and 007 are applied, or when
   # GIT2_CI_SECRETS_KEY is missing or differs from the key the stored CI
   # secrets were encrypted with.
+  # Pulled from git2-runner's image pipeline (git2-runner#60), pinned by
+  # commit until it tags releases. compose.ci-build.yaml builds it from
+  # RUNNER_SRC instead.
   ci-svc:
     profiles: [ci]
-    image: ghcr.io/git2-project/ci-svc:${GIT2_TAG:-dev}
-    build:
-      context: ../images/ci-svc
-      additional_contexts:
-        src: ${RUNNER_SRC:-../../git2-runner}
+    image: ${GIT2_CISVC_IMAGE:-ghcr.io/git2-project/ci-svc:sha-95e6ae8}
     <<: *hardening
     restart: unless-stopped
     environment:
@@ -243,14 +242,15 @@ services:
     expose:
       - "9090"
     # 9091 is the runner port: build hosts dial it, and it is not behind the
-    # gateway (A-09). Loopback by default, for a runner on this host. It is
-    # plain gRPC and runners send their token on it, so bind it to another
-    # address only on a private network to the build hosts.
+    # gateway (A-09). Loopback by default, for a runner on this host. Here it
+    # is plain gRPC and runners send their token on it, so bind it to another
+    # address only on a private network; compose.tls.yaml puts TLS on it.
     ports:
       - "${GIT2_RUNNER_BIND:-127.0.0.1}:${GIT2_RUNNER_PORT:-9091}:9091"
-    # The standard gRPC health service, SERVING while ci-svc serves.
+    # `ci-svc health` asks the standard gRPC health service on 9090 and exits
+    # 0 only for SERVING (git2-runner#59). The image has no other probe.
     healthcheck:
-      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=127.0.0.1:9090"]
+      test: ["CMD", "/usr/local/bin/ci-svc", "health"]
       interval: 10s
       timeout: 5s
       retries: 6

@@ -7,6 +7,8 @@
 # certbot writes. The gateway runs as uid 65532, which must be able to read
 # privkey.pem (for example chgrp 65532 and chmod 640). Certificates are read
 # at start: restart the gateway after a renewal.
+# With `--profile ci`, ci-svc serves the runner port 9091 over TLS with the
+# same certificate (git2-deploy#35 item 3); restart it after a renewal too.
 # Reference: docs/api/compose.md, "TLS".
 
 services:
@@ -29,3 +31,14 @@ services:
     ports: !override
       - "${GIT2_BIND:-0.0.0.0}:${GIT2_HTTPS_PORT:-443}:8443"
       - "${GIT2_BIND:-0.0.0.0}:${GIT2_HTTP_PORT:-80}:8080"
+  # Runners on other hosts register with -url https://<host>:9091 and check
+  # this certificate against their system CAs (git2-runner docs/api/runners.md).
+  ci-svc:
+    environment:
+      GIT2_CISVC_RUNNER_TLS_CERT: /etc/git2/tls/fullchain.pem
+      GIT2_CISVC_RUNNER_TLS_KEY: /etc/git2/tls/privkey.pem
+    volumes:
+      - ${GIT2_TLS_DIR:?set GIT2_TLS_DIR to the directory with fullchain.pem and privkey.pem}:/etc/git2/tls:ro
+    # Runner tokens now travel inside TLS, so the default bind is 0.0.0.0.
+    ports: !override
+      - "${GIT2_RUNNER_BIND:-0.0.0.0}:${GIT2_RUNNER_PORT:-9091}:9091"
