@@ -1,0 +1,11 @@
+# A one-node kind cluster for helm_smoke.sh. Traefik's web NodePort (30080)
+# is mapped to the host, so the smoke test talks to the gateway through the
+# Ingress the way a user would.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 18080
+        listenAddress: 127.0.0.1
