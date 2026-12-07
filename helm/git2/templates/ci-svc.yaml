@@ -78,6 +78,11 @@ spec:
   # One pod holds the ReadWriteOnce bucket volume at a time.
   strategy:
     type: Recreate
+  {{- else }}
+  # One extra pod at a time: the connection budget in validate.yaml counts one.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
   {{- end }}
   selector:
     matchLabels:

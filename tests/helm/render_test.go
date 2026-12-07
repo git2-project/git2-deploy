@@ -28,7 +28,13 @@ type object struct {
 		Name string `yaml:"name"`
 	} `yaml:"metadata"`
 	Spec struct {
-		Replicas              *int    `yaml:"replicas"`
+		Replicas *int `yaml:"replicas"`
+		Strategy struct {
+			Type          string `yaml:"type"`
+			RollingUpdate struct {
+				MaxSurge any `yaml:"maxSurge"`
+			} `yaml:"rollingUpdate"`
+		} `yaml:"strategy"`
 		Type                  string  `yaml:"type"`
 		ExternalTrafficPolicy string  `yaml:"externalTrafficPolicy"`
 		Template              podTmpl `yaml:"template"`
@@ -428,6 +434,22 @@ func TestChartBumpRestartsNothing(t *testing.T) {
 		if !maps.Equal(w.Spec.Template.Metadata.Annotations, a.Spec.Template.Metadata.Annotations) ||
 			!maps.Equal(w.Spec.Template.Metadata.Labels, a.Spec.Template.Metadata.Labels) {
 			t.Errorf("%s %s: a chart version bump changes the pod template, so it restarts", w.Kind, w.Metadata.Name)
+		}
+	}
+}
+
+// The connection budget in validate.yaml counts one extra pod per Deployment
+// during a rollout, so every rolling Deployment must surge by exactly one
+// (the default, 25%, adds more at higher replica counts).
+func TestRolloutsSurgeByOne(t *testing.T) {
+	objs, errText := render(t, "ci.bucketURL=s3://bucket/git2", "ci.replicas=3")
+	if errText != "" {
+		t.Fatal(errText)
+	}
+	for _, name := range []string{"t-git2", "t-gateway", "t-ci-svc"} {
+		st := find(objs, "Deployment", name).Spec.Strategy
+		if st.Type != "RollingUpdate" || st.RollingUpdate.MaxSurge != 1 {
+			t.Errorf("%s: strategy %q with maxSurge %v, want RollingUpdate with maxSurge 1", name, st.Type, st.RollingUpdate.MaxSurge)
 		}
 	}
 }
