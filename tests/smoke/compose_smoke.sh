@@ -318,8 +318,13 @@ if [ "$WITH_CI" -eq 1 ]; then
 		sleep 1
 	done
 	[ "$got" -ge 1 ] 2>/dev/null || fail "ci-svc never received the push (inbox: [$got]); git_svc.outbox: $(psql 'SELECT event_type, published_at FROM git_svc.outbox')"
-	# The artifact volume belongs to ci-svc's uid. ci-svc is healthy, so it
-	# opened GIT2_CISVC_BUCKET_URL; this proves uid 65532 can also write there.
+	# ci-svc runs with the artifact bucket on its volume, and that volume
+	# belongs to its uid. Healthy alone proves nothing here: ci-svc opens the
+	# bucket only once git2's migration 013 (git2#80) has made ci_svc.artifacts.
+	mounts="$(docker inspect -f '{{range .Mounts}}{{.Name}}@{{.Destination}} {{end}}' "$cid")"
+	case " $mounts" in *" ${PROJECT}_ci-bucket@/var/lib/git2/bucket "*) ;; *) fail "ci-svc does not mount ci-bucket at /var/lib/git2/bucket: [$mounts]" ;; esac
+	docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$cid" | grep -qx 'GIT2_CISVC_BUCKET_URL=file:///var/lib/git2/bucket' \
+		|| fail "ci-svc has no GIT2_CISVC_BUCKET_URL=file:///var/lib/git2/bucket"
 	[ "$(docker inspect -f '{{.State.ExitCode}}' "$(dc ps -a -q ci-bucket-init)")" = 0 ] || fail "ci-bucket-init did not exit 0: $(dc logs ci-bucket-init)"
 	out="$(docker run --rm --user 65532:65532 -v "${PROJECT}_ci-bucket:/bucket" alpine:3.22 \
 		sh -c 'touch /bucket/.smoke && rm /bucket/.smoke && stat -c %u /bucket' 2>&1)" || fail "uid 65532 cannot write the ci-bucket volume: $out"
