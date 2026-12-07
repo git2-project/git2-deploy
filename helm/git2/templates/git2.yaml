@@ -21,6 +21,11 @@ metadata:
     {{- include "git2.labels" $c | nindent 4 }}
 spec:
   replicas: {{ .Values.git2.replicas }}
+  # One extra pod at a time during a rollout: the connection budget in
+  # validate.yaml counts exactly one.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
   selector:
     matchLabels:
       {{- include "git2.selector" $c | nindent 6 }}

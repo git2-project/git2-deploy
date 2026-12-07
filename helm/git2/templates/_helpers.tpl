@@ -39,12 +39,13 @@ helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version }}
 {{/*
 Pod annotations. When the chart owns the Secret, its checksum restarts every
 pod that reads it, so a new jwtSecret reaches git2 core and the gateway
-together (one signs, the other checks).
+together (one signs, the other checks). Only the values are hashed: the
+Secret's labels carry the chart version, which must not restart anything.
 */}}
 {{- define "git2.podAnnotations" -}}
 {{- if not .Values.secrets.existingSecret }}
 annotations:
-  checksum/secret: {{ include (print .Template.BasePath "/secret.yaml") . | sha256sum }}
+  checksum/secret: {{ (include (print .Template.BasePath "/secret.yaml") . | fromYaml).stringData | toJson | sha256sum }}
 {{- end }}
 {{- end -}}
 

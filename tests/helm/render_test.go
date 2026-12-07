@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,7 +32,7 @@ type object struct {
 		Type                  string  `yaml:"type"`
 		ExternalTrafficPolicy string  `yaml:"externalTrafficPolicy"`
 		Template              podTmpl `yaml:"template"`
-		Rules []struct {
+		Rules                 []struct {
 			HTTP struct {
 				Paths []struct {
 					Backend struct {
@@ -124,13 +125,19 @@ func render(t *testing.T, sets ...string) ([]object, string) {
 // GIT2_SKIP_HELM=1 to skip them on purpose.
 func renderAs(t *testing.T, release string, sets ...string) ([]object, string) {
 	t.Helper()
+	return renderDir(t, chartDir(t), release, sets...)
+}
+
+// renderDir renders the chart in dir (a copy, for tests that change Chart.yaml).
+func renderDir(t *testing.T, dir, release string, sets ...string) ([]object, string) {
+	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		if os.Getenv("GIT2_SKIP_HELM") == "1" {
 			t.Skip("GIT2_SKIP_HELM=1: chart checks skipped")
 		}
 		t.Fatal("helm is not installed; the chart checks need it (brew install helm), or set GIT2_SKIP_HELM=1")
 	}
-	args := []string{"template", release, chartDir(t), "--skip-tests"}
+	args := []string{"template", release, dir, "--skip-tests"}
 	for _, s := range append(slices.Clone(base), sets...) {
 		args = append(args, "--set", s)
 	}
@@ -374,9 +381,53 @@ func TestPodTemplates(t *testing.T) {
 			t.Errorf("%s has no checksum/secret annotation", name)
 		}
 	}
+	rotated, errText := render(t, "secrets.jwtSecret="+strings.Repeat("r", 64))
+	if errText != "" {
+		t.Fatal(errText)
+	}
+	sum := func(objs []object) string {
+		return find(objs, "Deployment", "t-git2").Spec.Template.Metadata.Annotations["checksum/secret"]
+	}
+	if sum(objs) == sum(rotated) {
+		t.Error("checksum/secret does not change with jwtSecret, so a rotation would not reach the pods")
+	}
 	for _, w := range workloads(objs) {
 		if _, ok := w.Spec.Template.Metadata.Labels["helm.sh/chart"]; ok {
 			t.Errorf("%s: the pod template carries helm.sh/chart, so a chart bump restarts it", w.Metadata.Name)
+		}
+	}
+}
+
+// A chart version bump alone must not change any pod template: git-svc has
+// one replica, so a restart is a push and clone outage. The recheck found
+// the Secret checksum hashing the Secret's helm.sh/chart label.
+func TestChartBumpRestartsNothing(t *testing.T) {
+	src := chartDir(t)
+	dst := filepath.Join(t.TempDir(), "git2")
+	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := os.ReadFile(filepath.Join(dst, "Chart.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bumped := strings.Replace(string(meta), "\nversion: ", "\nversion: 9", 1)
+	if bumped == string(meta) {
+		t.Fatal("Chart.yaml has no version line to bump")
+	}
+	if err := os.WriteFile(filepath.Join(dst, "Chart.yaml"), []byte(bumped), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := mustRender(t)
+	after, errText := renderDir(t, dst, "t")
+	if errText != "" {
+		t.Fatalf("render of the bumped chart: %s", errText)
+	}
+	for _, w := range workloads(before) {
+		a := find(after, w.Kind, w.Metadata.Name)
+		if !maps.Equal(w.Spec.Template.Metadata.Annotations, a.Spec.Template.Metadata.Annotations) ||
+			!maps.Equal(w.Spec.Template.Metadata.Labels, a.Spec.Template.Metadata.Labels) {
+			t.Errorf("%s %s: a chart version bump changes the pod template, so it restarts", w.Kind, w.Metadata.Name)
 		}
 	}
 }
