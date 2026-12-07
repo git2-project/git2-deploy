@@ -32,7 +32,8 @@
 #  11. With --with-ci (needs --with-git-svc): ci-svc refuses to start
 #      without GIT2_CI_SECRETS_KEY, gets healthy with it (so migrations 003,
 #      006 and 007 are applied), publishes only the runner port 9091 on
-#      127.0.0.1, is hardened, and receives check 9's push from git-svc.
+#      127.0.0.1, is hardened, receives check 9's push from git-svc, and
+#      can write its artifact volume (ci-bucket, owned by uid 65532).
 #
 # Usage: tests/smoke/compose_smoke.sh [--with-git-svc] [--with-ci] [--with-tls] [--keep]
 # Env:   GIT2_SRC, CODEPLANE_SRC, RUNNER_SRC (default: sibling checkouts), SMOKE_PORT.
@@ -317,7 +318,13 @@ if [ "$WITH_CI" -eq 1 ]; then
 		sleep 1
 	done
 	[ "$got" -ge 1 ] 2>/dev/null || fail "ci-svc never received the push (inbox: [$got]); git_svc.outbox: $(psql 'SELECT event_type, published_at FROM git_svc.outbox')"
-	ok "ci-svc refuses without its key, is healthy with it, publishes only 9091 on 127.0.0.1, and got the push from git-svc"
+	# The artifact volume belongs to ci-svc's uid. ci-svc is healthy, so it
+	# opened GIT2_CISVC_BUCKET_URL; this proves uid 65532 can also write there.
+	[ "$(docker inspect -f '{{.State.ExitCode}}' "$(dc ps -a -q ci-bucket-init)")" = 0 ] || fail "ci-bucket-init did not exit 0: $(dc logs ci-bucket-init)"
+	out="$(docker run --rm --user 65532:65532 -v "${PROJECT}_ci-bucket:/bucket" alpine:3.22 \
+		sh -c 'touch /bucket/.smoke && rm /bucket/.smoke && stat -c %u /bucket' 2>&1)" || fail "uid 65532 cannot write the ci-bucket volume: $out"
+	[ "$out" = 65532 ] || fail "ci-bucket is owned by [$out], want 65532"
+	ok "ci-svc refuses without its key, is healthy with it, publishes only 9091 on 127.0.0.1, got the push from git-svc, and owns its artifact volume"
 fi
 
 if [ "$WITH_TLS" -eq 1 ]; then

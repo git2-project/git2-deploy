@@ -205,6 +205,23 @@ services:
       retries: 6
       start_period: 10s
 
+  # ── ci-bucket-init: gives the artifact volume to ci-svc's uid ──────────
+  # A new named volume is owned by root and ci-svc runs as 65532, and
+  # git2-runner's image has no directory a volume could copy its owner from.
+  # Only the volume's top directory is changed; ci-svc creates ci/ itself.
+  ci-bucket-init:
+    profiles: [ci]
+    image: alpine:3.22
+    <<: *hardening
+    # root with CHOWN alone, no network: it can only hand over this volume.
+    user: "0:0"
+    cap_add: [CHOWN]
+    network_mode: none
+    command: ["chown", "65532:65532", "/bucket"]
+    volumes:
+      - ci-bucket:/bucket
+    restart: "no"
+
   # ── ci-svc: pipelines, jobs, runners, CI secrets (git2-runner) ─────────
   # Opt-in with `--profile ci` (with `--profile git-svc`, where it reads
   # .git2-ci.yml). Reference: git2-runner docs/api/config.md. It refuses to
@@ -229,6 +246,12 @@ services:
       # Every CI secret is encrypted with it: it must be in every backup
       # (git2-runner A-05).
       GIT2_CI_SECRETS_KEY: ${GIT2_CI_SECRETS_KEY:-}
+      # Job artifacts (git2-runner#64). ci-svc writes only under ci/ (A-06).
+      # Not restore data: the rows are in the dump, and an artifact whose
+      # bytes are missing answers NOT_FOUND (git2-runner ADR 0011).
+      GIT2_CISVC_BUCKET_URL: ${GIT2_CISVC_BUCKET_URL:-file:///var/lib/git2/bucket}
+    volumes:
+      - ci-bucket:/var/lib/git2/bucket
     # ci-svc waits up to 20 s for in-flight work on SIGTERM.
     stop_grace_period: 30s
     depends_on:
@@ -237,6 +260,8 @@ services:
       redis:
         condition: service_healthy
       migrate:
+        condition: service_completed_successfully
+      ci-bucket-init:
         condition: service_completed_successfully
     # 9090 (pipelines, runner admin, secrets, EventSink) stays on this network.
     expose:
@@ -268,3 +293,4 @@ networks:
 volumes:
   postgres-data:
   repositories:
+  ci-bucket:
