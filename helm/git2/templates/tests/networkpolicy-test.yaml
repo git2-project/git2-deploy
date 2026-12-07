@@ -1,0 +1,33 @@
+{{- $c := dict "root" . "component" "policy-test" }}
+# helm test: a pod with no git2 role must not reach git-svc's Smart HTTP port
+# (it trusts X-Git2-User-Id) or git2 core, and must reach the gateway. Fails
+# on a cluster whose CNI ignores NetworkPolicy, where those ports are open.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "git2.name" $c }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    {{- include "git2.podSecurity" (dict "uid" 70) | nindent 4 }}
+  containers:
+    - name: probe
+      image: {{ include "git2.image" .Values.images.migrate }}
+      imagePullPolicy: {{ .Values.images.pullPolicy }}
+      securityContext:
+        {{- include "git2.containerSecurity" . | nindent 8 }}
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          open() { nc -z -w 4 "$1" "$2" 2>/dev/null; }
+          open {{ include "git2.name" (dict "root" . "component" "gateway") }} {{ .Values.gateway.service.httpPort }} || { echo "FAIL: the gateway is not reachable (control)"; exit 1; }
+          for t in "{{ include "git2.name" (dict "root" . "component" "git-svc") }} 9080" "{{ include "git2.name" (dict "root" . "component" "git-svc") }} 9090" "{{ include "git2.name" (dict "root" . "component" "git2") }} 8080"; do
+            if open $t; then echo "FAIL: a pod without a role reached $t: the CNI does not enforce NetworkPolicy"; exit 1; fi
+          done
+          echo "ok: NetworkPolicy is enforced"

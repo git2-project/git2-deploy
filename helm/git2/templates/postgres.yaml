@@ -32,7 +32,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "git2.labels" $c | nindent 8 }}
+        {{- include "git2.selector" $c | nindent 8 }}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -48,14 +48,24 @@ spec:
             {{- include "git2.secretEnv" (dict "root" . "name" "POSTGRES_PASSWORD" "key" "postgres-password") | nindent 12 }}
           ports:
             - {name: postgres, containerPort: 5432}
+          args: ["-c", "max_connections={{ .Values.postgresql.maxConnections }}"]
+          # Over TCP: the first-start server listens on the socket only.
+          # Crash recovery replays WAL and refuses connections meanwhile; the
+          # startup probe gives it 10 minutes before liveness may restart it.
+          startupProbe:
+            exec: {command: ["pg_isready", "-h", "127.0.0.1", "-U", "git2", "-d", "git2"]}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 60
           readinessProbe:
-            # Over TCP: the first-start server listens on the socket only.
             exec: {command: ["pg_isready", "-h", "127.0.0.1", "-U", "git2", "-d", "git2"]}
             periodSeconds: 5
+            timeoutSeconds: 5
           livenessProbe:
             exec: {command: ["pg_isready", "-h", "127.0.0.1", "-U", "git2", "-d", "git2"]}
-            initialDelaySeconds: 30
             periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
           resources:
             {{- toYaml .Values.postgresql.resources | nindent 12 }}
           volumeMounts:

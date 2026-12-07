@@ -21,7 +21,7 @@ Notes live in `<year>/<month>/<day>_<month>.md`.
 
 | Date | What changed | Affects | Tag |
 |---|---|---|---|
-| [7 Dec](2026/12/07_12.md) | Helm chart `helm/git2/` (#33): one workload per service, the gateway as the only Ingress, git-svc at one replica, a migrate Job per revision, NetworkPolicy between services. Every service image must run read-only, non-root, with a fixed uid, as in Compose. | All | 🟢 New |
+| [7 Dec](2026/12/07_12.md) | Helm chart `helm/git2/` (#33): one workload per service, the gateway as the only way in (its own LoadBalancer with TLS by default, Ingress optional), git-svc at one replica, a migrate Job per revision, NetworkPolicy between services. Every service image must run read-only, non-root, with a fixed uid, as in Compose. | All | 🟢 New |
 | [6 Dec](2026/12/06_12.md) | ci-svc is pulled from git2-runner's image (`GIT2_CISVC_IMAGE`, pinned `sha-95e6ae8`); `compose.ci-build.yaml` builds it instead. Health check `ci-svc health`. TLS on the runner port 9091 with `compose.tls.yaml`. `git2ctl install` runs CI by default and prints the runner-token command; `upgrade` warns before replaying the outbox. CI: make the image public. | CI | 🟠 Action |
 | [2 Dec](2026/12/02_12.md) | ci-svc in Compose (`--profile ci`) and `git2ctl install --with-ci`: runner port 9091 on loopback, health check, git-svc delivers pushes to ci-svc. `git2.yaml` keeps `GIT2_CI_SECRETS_KEY` for backups. git2ctl's default git2-codeplane is now `v0.4.0`. Fix: git2 core gets `GIT2_EXTERNAL_URL`, without which it no longer started. | CI, Codeplane, Dash | 🟢 New |
 

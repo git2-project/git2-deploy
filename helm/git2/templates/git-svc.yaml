@@ -31,7 +31,8 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "git2.labels" $c | nindent 8 }}
+        {{- include "git2.selector" $c | nindent 8 }}
+      {{- include "git2.podAnnotations" . | nindent 6 }}
     spec:
       automountServiceAccountToken: false
       # git-svc waits up to 20 s for in-flight RPCs on shutdown.
@@ -55,7 +56,8 @@ spec:
             # Who receives git-svc's events (git2-codeplane ADR 0014). Empty:
             # the relay is off and events wait in the outbox.
             - name: GIT2_GITSVC_EVENT_SINKS
-              value: {{ if .Values.ci.enabled }}{{ printf "%s-ci-svc:9090=git.v1.RepositoryPushed" .Release.Name | quote }}{{ else }}""{{ end }}
+              value: {{ if .Values.ci.enabled }}{{ printf "%s=git.v1.RepositoryPushed" (include "git2.addr" (dict "root" . "component" "ci-svc" "port" 9090)) | quote }}{{ else }}""{{ end }}
+            - {name: POSTGRES_MAX_CONNS, value: {{ .Values.gitSvc.dbPool | quote }}}
           ports:
             - {name: grpc, containerPort: 9090}
             - {name: http, containerPort: 9080}
@@ -71,7 +73,9 @@ spec:
             - {name: repositories, mountPath: /var/lib/git2}
             - {name: tmp, mountPath: /tmp}
       volumes:
-        - {name: tmp, emptyDir: {}}
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.gitSvc.tmpSize }}
   volumeClaimTemplates:
     - metadata:
         name: repositories

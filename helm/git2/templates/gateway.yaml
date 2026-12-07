@@ -1,21 +1,45 @@
 {{- $c := dict "root" . "component" "gateway" }}
+{{- $tls := and (eq .Values.expose "loadBalancer") .Values.gateway.tls.secretName }}
 # The one entry point (ADR 0004): /api to git2 core after the token check,
-# Git over HTTP to git-svc after sign-in, Dash and Admin. TLS ends at the
-# Ingress controller, so the gateway serves plain HTTP inside the cluster.
+# Git over HTTP to git-svc after sign-in, Dash and Admin.
+# expose=loadBalancer: its own Service, TLS here with HSTS and an HTTP
+# redirect, as in compose.tls.yaml. expose=ingress: TLS at the controller.
 apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "git2.name" $c }}
   labels:
     {{- include "git2.labels" $c | nindent 4 }}
+  {{- with .Values.gateway.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
+  {{- if eq .Values.expose "loadBalancer" }}
   type: {{ .Values.gateway.service.type }}
+  externalTrafficPolicy: {{ .Values.gateway.service.externalTrafficPolicy }}
+  {{- else }}
+  type: ClusterIP
+  {{- end }}
   selector:
     {{- include "git2.selector" $c | nindent 4 }}
   ports:
+    {{- if $tls }}
+    - name: https
+      port: {{ .Values.gateway.service.httpsPort }}
+      targetPort: https
+      {{- with .Values.gateway.service.nodePorts.https }}
+      nodePort: {{ . }}
+      {{- end }}
+    {{- end }}
     - name: http
-      port: {{ .Values.gateway.service.port }}
+      port: {{ .Values.gateway.service.httpPort }}
       targetPort: http
+      {{- if eq .Values.expose "loadBalancer" }}
+      {{- with .Values.gateway.service.nodePorts.http }}
+      nodePort: {{ . }}
+      {{- end }}
+      {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -31,7 +55,8 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "git2.labels" $c | nindent 8 }}
+        {{- include "git2.selector" $c | nindent 8 }}
+      {{- include "git2.podAnnotations" . | nindent 6 }}
     spec:
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
@@ -49,24 +74,54 @@ spec:
           securityContext:
             {{- include "git2.containerSecurity" . | nindent 12 }}
           env:
-            - {name: GATEWAY_PORT, value: "8000"}
-            - {name: GIT2_CORE_URL, value: {{ printf "http://%s-git2:8080" .Release.Name | quote }}}
+            - {name: GIT2_CORE_URL, value: {{ printf "http://%s" (include "git2.addr" (dict "root" . "component" "git2" "port" 8080)) | quote }}}
             - {name: GIT_SVC_GRPC_ADDR, value: {{ include "git2.gitSvcGRPC" . | quote }}}
-            - {name: GIT_SVC_HTTP_URL, value: {{ printf "http://%s-git-svc:9080" .Release.Name | quote }}}
+            - {name: GIT_SVC_HTTP_URL, value: {{ printf "http://%s" (include "git2.addr" (dict "root" . "component" "git-svc" "port" 9080)) | quote }}}
             - {name: REDIS_ADDR, value: {{ include "git2.redisAddr" . | quote }}}
             {{- include "git2.secretEnv" (dict "root" . "name" "POSTGRES_DSN" "key" "postgres-dsn") | nindent 12 }}
             {{- include "git2.secretEnv" (dict "root" . "name" "JWT_SECRET" "key" "jwt-secret") | nindent 12 }}
+            {{- if $tls }}
+            - {name: GATEWAY_PORT, value: "8443"}
+            - {name: GATEWAY_TLS_CERT_FILE, value: /etc/git2/tls/tls.crt}
+            - {name: GATEWAY_TLS_KEY_FILE, value: /etc/git2/tls/tls.key}
+            - {name: GATEWAY_HTTP_REDIRECT_PORT, value: "8080"}
+            - {name: GIT2_EXTERNAL_URL, value: {{ .Values.externalURL | quote }}}
+            {{- else }}
+            - {name: GATEWAY_PORT, value: "8080"}
+            {{- end }}
           ports:
-            - {name: http, containerPort: 8000}
+            {{- if $tls }}
+            - {name: https, containerPort: 8443}
+            {{- end }}
+            - {name: http, containerPort: 8080}
+          {{- if $tls }}
+          readinessProbe:
+            httpGet: {path: /readyz, port: https, scheme: HTTPS}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: https, scheme: HTTPS}
+            periodSeconds: 10
+          {{- else }}
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 5
           livenessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 10
+          {{- end }}
           resources:
             {{- toYaml .Values.gateway.resources | nindent 12 }}
-{{- if .Values.ingress.enabled }}
+          {{- if $tls }}
+          volumeMounts:
+            - {name: tls, mountPath: /etc/git2/tls, readOnly: true}
+          {{- end }}
+      {{- if $tls }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ .Values.gateway.tls.secretName }}
+      {{- end }}
+{{- if eq .Values.expose "ingress" }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress

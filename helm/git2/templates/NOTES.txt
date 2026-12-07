@@ -2,12 +2,17 @@ git2 is installing as release {{ .Release.Name }}.
 
   Address:  {{ .Values.externalURL }}
   Status:   kubectl get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+  Check:    helm test {{ .Release.Name }}   (proves the cluster enforces the NetworkPolicies)
 
-The gateway is the only entry point{{ if .Values.ingress.enabled }} (Ingress {{ printf "%s-gateway" .Release.Name }}){{ end }}.
+{{ if eq .Values.expose "loadBalancer" -}}
+The gateway is reached through Service {{ include "git2.name" (dict "root" . "component" "gateway") }} ({{ .Values.gateway.service.type }}){{ if .Values.gateway.tls.secretName }}, with TLS at the gateway{{ end }}.
+{{- else -}}
+The gateway is reached through Ingress {{ include "git2.name" (dict "root" . "component" "gateway") }}. Set the controller as docs/api/helm.md says (HTTPS only, HSTS, no request timeout for Git pushes).
+{{- end }}
 Services start once the migrate Job has applied every migration.
 {{- if .Values.ci.enabled }}
 
 CI: register a build host with a token from
-  kubectl exec deploy/{{ .Release.Name }}-ci-svc -- /usr/local/bin/ci-svc registration-token -description build-01
-Runners dial the {{ .Release.Name }}-ci-svc-runner Service on {{ .Values.ci.runner.service.port }}{{ if not .Values.ci.runner.tlsSecret }} (plain gRPC: set ci.runner.tlsSecret before exposing it){{ end }}.
+  kubectl exec deploy/{{ include "git2.name" (dict "root" . "component" "ci-svc") }} -- /usr/local/bin/ci-svc registration-token -description build-01
+Runners dial Service {{ include "git2.name" (dict "root" . "component" "ci-svc-runner") }} on port {{ .Values.ci.runner.service.port }}.
 {{- end }}

@@ -8,7 +8,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ printf "%s-migrate-%d" .Release.Name .Release.Revision | trunc 63 | trimSuffix "-" }}
+  name: {{ printf "%s-migrate-%d" .Release.Name .Release.Revision }}
   labels:
     {{- include "git2.labels" $c | nindent 4 }}
 spec:
@@ -17,7 +17,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "git2.labels" $c | nindent 8 }}
+        {{- include "git2.selector" $c | nindent 8 }}
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
@@ -34,7 +34,7 @@ spec:
           securityContext:
             {{- include "git2.containerSecurity" . | nindent 12 }}
           env:
-            {{- include "git2.secretEnv" (dict "root" . "name" "POSTGRES_DSN" "key" "postgres-dsn") | nindent 12 }}
+            {{- include "git2.psqlEnv" . | nindent 12 }}
           command: ["/bin/sh", "-c"]
           args:
             - |

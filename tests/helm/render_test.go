@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -26,9 +27,10 @@ type object struct {
 		Name string `yaml:"name"`
 	} `yaml:"metadata"`
 	Spec struct {
-		Replicas *int    `yaml:"replicas"`
-		Type     string  `yaml:"type"`
-		Template podTmpl `yaml:"template"`
+		Replicas              *int    `yaml:"replicas"`
+		Type                  string  `yaml:"type"`
+		ExternalTrafficPolicy string  `yaml:"externalTrafficPolicy"`
+		Template              podTmpl `yaml:"template"`
 		Rules []struct {
 			HTTP struct {
 				Paths []struct {
@@ -58,6 +60,10 @@ type object struct {
 }
 
 type podTmpl struct {
+	Metadata struct {
+		Labels      map[string]string `yaml:"labels"`
+		Annotations map[string]string `yaml:"annotations"`
+	} `yaml:"metadata"`
 	Spec struct {
 		SecurityContext struct {
 			RunAsNonRoot *bool `yaml:"runAsNonRoot"`
@@ -80,11 +86,21 @@ type container struct {
 		Name  string `yaml:"name"`
 		Value string `yaml:"value"`
 	} `yaml:"env"`
+	Args []string `yaml:"args"`
+}
+
+func (c container) env(name string) (string, bool) {
+	for _, e := range c.Env {
+		if e.Name == name {
+			return e.Value, true
+		}
+	}
+	return "", false
 }
 
 // base are the values every check starts from; each test adds its own.
 var base = []string{
-	"externalURL=http://git2.test",
+	"externalURL=http://127.0.0.1:8080",
 	"secrets.postgresPassword=0123abcd",
 	"secrets.jwtSecret=0123456789abcdef0123456789abcdef",
 	"secrets.ciSecretsKey=test-key",
@@ -100,10 +116,21 @@ func chartDir(t *testing.T) string {
 // or helm's error output.
 func render(t *testing.T, sets ...string) ([]object, string) {
 	t.Helper()
+	return renderAs(t, "t", sets...)
+}
+
+// renderAs is render with another release name. Without helm the checks
+// fail, not skip: a suite where nothing ran must not print ok. Set
+// GIT2_SKIP_HELM=1 to skip them on purpose.
+func renderAs(t *testing.T, release string, sets ...string) ([]object, string) {
+	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
-		t.Skip("helm is not installed; these checks need it (brew install helm)")
+		if os.Getenv("GIT2_SKIP_HELM") == "1" {
+			t.Skip("GIT2_SKIP_HELM=1: chart checks skipped")
+		}
+		t.Fatal("helm is not installed; the chart checks need it (brew install helm), or set GIT2_SKIP_HELM=1")
 	}
-	args := []string{"template", "t", chartDir(t)}
+	args := []string{"template", release, chartDir(t), "--skip-tests"}
 	for _, s := range append(slices.Clone(base), sets...) {
 		args = append(args, "--set", s)
 	}
@@ -159,15 +186,34 @@ func workloads(objs []object) []object {
 	return w
 }
 
+// Default: the gateway's own LoadBalancer Service keeps client addresses
+// (externalTrafficPolicy Local); every other Service is ClusterIP and there
+// is no Ingress.
 func TestGatewayIsTheOnlyEntry(t *testing.T) {
 	objs := mustRender(t)
+	for _, o := range objs {
+		switch {
+		case o.Kind == "Ingress":
+			t.Errorf("expose=loadBalancer renders Ingress %s", o.Metadata.Name)
+		case o.Kind == "Service" && o.Metadata.Name == "t-gateway":
+			if o.Spec.Type != "LoadBalancer" || o.Spec.ExternalTrafficPolicy != "Local" {
+				t.Errorf("gateway Service is %s/%s, want LoadBalancer/Local", o.Spec.Type, o.Spec.ExternalTrafficPolicy)
+			}
+		case o.Kind == "Service" && o.Spec.Type != "" && o.Spec.Type != "ClusterIP":
+			t.Errorf("Service %s is %s by default, want ClusterIP", o.Metadata.Name, o.Spec.Type)
+		}
+	}
+}
+
+func TestIngressModeRoutesOnlyToTheGateway(t *testing.T) {
+	objs := mustRender(t, "expose=ingress")
 	var ingresses []object
 	for _, o := range objs {
 		if o.Kind == "Ingress" {
 			ingresses = append(ingresses, o)
 		}
 		if o.Kind == "Service" && o.Spec.Type != "" && o.Spec.Type != "ClusterIP" {
-			t.Errorf("Service %s is %s by default, want ClusterIP", o.Metadata.Name, o.Spec.Type)
+			t.Errorf("expose=ingress: Service %s is %s, want ClusterIP", o.Metadata.Name, o.Spec.Type)
 		}
 	}
 	if len(ingresses) != 1 {
@@ -178,6 +224,22 @@ func TestGatewayIsTheOnlyEntry(t *testing.T) {
 			if p.Backend.Service.Name != "t-gateway" {
 				t.Errorf("the Ingress routes to %s, want only t-gateway", p.Backend.Service.Name)
 			}
+		}
+	}
+}
+
+// With a TLS Secret the gateway terminates TLS itself, which gives HSTS and
+// the HTTP redirect (compose.tls.yaml does the same).
+func TestGatewayTerminatesTLS(t *testing.T) {
+	objs := mustRender(t, "externalURL=https://git.example.com", "gateway.tls.secretName=git2-tls")
+	gw := find(objs, "Deployment", "t-gateway").Spec.Template.Spec.Containers[0]
+	for name, want := range map[string]string{
+		"GATEWAY_TLS_CERT_FILE":      "/etc/git2/tls/tls.crt",
+		"GATEWAY_HTTP_REDIRECT_PORT": "8080",
+		"GIT2_EXTERNAL_URL":          "https://git.example.com",
+	} {
+		if got, _ := gw.env(name); got != want {
+			t.Errorf("gateway %s = %q, want %q", name, got, want)
 		}
 	}
 }
@@ -228,26 +290,39 @@ func TestServicesWaitForMigrations(t *testing.T) {
 	}
 }
 
-// Smart HTTP (9080) trusts X-Git2-User-Id from any caller, so only the
-// gateway may reach it.
-func TestOnlyTheGatewayReachesSmartHTTP(t *testing.T) {
-	np := find(mustRender(t), "NetworkPolicy", "t-git-svc")
-	if np == nil {
-		t.Fatal("no NetworkPolicy for git-svc")
-	}
-	found := false
-	for _, rule := range np.Spec.Ingress {
-		if len(rule.Ports) != 1 || rule.Ports[0].Port != 9080 {
-			continue
+// git2 core and git-svc's Smart HTTP (which trusts X-Git2-User-Id) accept
+// only the gateway. Each policy must select its own pods, and no rule may
+// leave out ports or from (either would open the port to everyone).
+func TestOnlyTheGatewayReachesTrustingPorts(t *testing.T) {
+	objs := mustRender(t)
+	for _, tc := range []struct {
+		target string
+		port   int
+	}{{"git2", 8080}, {"git-svc", 9080}} {
+		np := find(objs, "NetworkPolicy", "t-"+tc.target)
+		if np == nil {
+			t.Fatalf("no NetworkPolicy for %s", tc.target)
 		}
-		found = true
-		if len(rule.From) != 1 || rule.From[0].PodSelector == nil ||
-			rule.From[0].PodSelector.MatchLabels["app.kubernetes.io/component"] != "gateway" {
-			t.Errorf("9080 is open to %+v, want the gateway only", rule.From)
+		if got := np.Spec.PodSelector.MatchLabels["app.kubernetes.io/component"]; got != tc.target {
+			t.Errorf("the %s policy selects component %q", tc.target, got)
 		}
-	}
-	if !found {
-		t.Error("no rule for 9080")
+		found := false
+		for _, rule := range np.Spec.Ingress {
+			if len(rule.Ports) == 0 || len(rule.From) == 0 {
+				t.Errorf("%s: a rule without ports or from opens everything: %+v", tc.target, rule)
+			}
+			if len(rule.Ports) != 1 || rule.Ports[0].Port != tc.port {
+				continue
+			}
+			found = true
+			if len(rule.From) != 1 || rule.From[0].PodSelector == nil ||
+				rule.From[0].PodSelector.MatchLabels["app.kubernetes.io/component"] != "gateway" {
+				t.Errorf("%s:%d is open to %+v, want the gateway only", tc.target, tc.port, rule.From)
+			}
+		}
+		if !found {
+			t.Errorf("no rule for %s:%d", tc.target, tc.port)
+		}
 	}
 }
 
@@ -266,6 +341,12 @@ func TestRenderRefusesWithoutSecrets(t *testing.T) {
 		{"no external URL", []string{"externalURL="}, "externalURL is required"},
 		{"external Redis without address", []string{"redis.enabled=false"}, "redis.externalAddr is required"},
 		{"two ci-svc on a file bucket", []string{"ci.replicas=2"}, "needs an s3://"},
+		{"public plain HTTP", []string{"externalURL=http://git.example.com"}, "must be https://"},
+		{"TLS at the gateway without a certificate", []string{"externalURL=https://git.example.com"}, "gateway.tls.secretName is required"},
+		{"TLS at the Ingress without a certificate", []string{"externalURL=https://git.example.com", "expose=ingress"}, "ingress.tlsSecret is required"},
+		{"unknown expose", []string{"expose=nodePort"}, "expose must be"},
+		{"runner port exposed without TLS", []string{"ci.runner.service.type=LoadBalancer"}, "ci.runner.tlsSecret is required"},
+		{"pools larger than max_connections", []string{"git2.replicas=20"}, "database connections"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -274,6 +355,44 @@ func TestRenderRefusesWithoutSecrets(t *testing.T) {
 				t.Errorf("render error %q, want it to contain %q", errText, tc.want)
 			}
 		})
+	}
+}
+
+func TestLongReleaseNameIsRefused(t *testing.T) {
+	_, errText := renderAs(t, strings.Repeat("a", 31))
+	if !strings.Contains(errText, "at most 30 characters") {
+		t.Errorf("a 31-character release name rendered: %q", errText)
+	}
+}
+
+// A changed Secret must restart the pods that read it together, and a chart
+// version bump must not restart any pod.
+func TestPodTemplates(t *testing.T) {
+	objs := mustRender(t)
+	for _, name := range []string{"t-git2", "t-gateway"} {
+		if find(objs, "Deployment", name).Spec.Template.Metadata.Annotations["checksum/secret"] == "" {
+			t.Errorf("%s has no checksum/secret annotation", name)
+		}
+	}
+	for _, w := range workloads(objs) {
+		if _, ok := w.Spec.Template.Metadata.Labels["helm.sh/chart"]; ok {
+			t.Errorf("%s: the pod template carries helm.sh/chart, so a chart bump restarts it", w.Metadata.Name)
+		}
+	}
+}
+
+// The wait must fail when the image holds no migrations, or an empty list
+// would let every service through.
+func TestWaitForMigrationsFailsClosed(t *testing.T) {
+	gs := find(mustRender(t), "StatefulSet", "t-git-svc").Spec.Template.Spec.InitContainers[0]
+	script := strings.Join(gs.Args, "\n")
+	for _, want := range []string{`[ -n "$want" ] || {`, "exit 1", "WAIT_SECONDS"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("wait-for-migrations lacks %q", want)
+		}
+	}
+	if _, ok := gs.env("PGPASSWORD"); !ok {
+		t.Error("wait-for-migrations puts the password in the DSN, so it shows in the process arguments")
 	}
 }
 

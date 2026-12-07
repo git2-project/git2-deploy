@@ -29,7 +29,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "git2.labels" $c | nindent 8 }}
+        {{- include "git2.selector" $c | nindent 8 }}
     spec:
       automountServiceAccountToken: false
       securityContext:

@@ -1,10 +1,18 @@
 # git2 Helm chart. Reference: docs/api/helm.md. Why each choice:
 # docs/decisions/0006-helm-chart.md. The Compose file (compose/compose.yaml)
 # is the other install; both pass the services the same settings.
+# The release name must be at most 30 characters.
 
-# The address users type, as http(s)://<host>[:port]. dash-api builds clone
-# URLs from it and git2 core refuses to start without it.
+# The address users type: https://<host>[:port]. http:// only on loopback
+# (NFR-04). dash-api builds clone URLs from it; redirects go to it.
 externalURL: ""
+
+# How users reach the gateway (ADR 0006):
+#   loadBalancer: the gateway's own Service, TLS at the gateway (HSTS, the
+#     HTTP redirect), real client addresses. The default.
+#   ingress: an Ingress to a ClusterIP Service; TLS at the controller. See
+#     docs/api/helm.md for what the controller must be set to.
+expose: loadBalancer
 
 images:
   # Built in this repo from the source repos (ADR 0001) and pushed or loaded
@@ -36,10 +44,14 @@ secrets:
 postgresql:
   enabled: true
   image: postgres:18-alpine
+  # The chart refuses to render when the services' pools could need more
+  # (replicas x dbPool, with one extra pod per rolling update).
+  maxConnections: 200
   storage: 10Gi
   storageClass: ""
   externalDSN: ""
-  resources: {}
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
 
 # Redis: sessions, rate limits, signals. Holds nothing durable, persistence
 # off (ADR 0002). Off: give externalAddr.
@@ -50,21 +62,31 @@ redis:
   resources: {}
 
 # The pod network: git2 core believes X-Real-IP only from these addresses
-# (B-02). The NetworkPolicy lets only the gateway reach git2 core, so the
-# whole pod range is safe here. kind's default is 10.244.0.0/16.
+# (B-02), and the NetworkPolicy lets only the gateway reach git2 core.
+# kind: 10.244.0.0/16. k3s and k3d: 10.42.0.0/16.
 podCIDR: 10.244.0.0/16
 
 gateway:
   replicas: 1
   resources: {}
+  # The gateway terminates TLS with expose=loadBalancer: a kubernetes.io/tls
+  # Secret. It is read at start; restart the gateway after a renewal.
+  tls:
+    secretName: ""
   service:
-    type: ClusterIP
-    port: 80
+    # loadBalancer mode: LoadBalancer, or NodePort for clusters without one.
+    # ingress mode: always ClusterIP.
+    type: LoadBalancer
+    # Local keeps the client's address (no SNAT), so per-IP limits count
+    # users, not nodes.
+    externalTrafficPolicy: Local
+    httpsPort: 443
+    httpPort: 80
+    nodePorts: {https: null, http: null}
+    annotations: {}
 
-# The gateway is the only Ingress (ADR 0004). TLS ends at the Ingress
-# controller; give tlsSecret for the host.
+# expose=ingress only. TLS ends at the controller (tlsSecret).
 ingress:
-  enabled: true
   className: ""
   host: ""
   tlsSecret: ""
@@ -72,18 +94,26 @@ ingress:
 
 git2:
   replicas: 1
+  # Database connections per pod (POSTGRES_MAX_CONNS).
+  dbPool: 10
   resources: {}
 
-# One replica per volume, never more (assumptions.md): repositories live on
-# one ReadWriteOnce volume.
+# One replica per volume, never more: repositories live on one
+# ReadWriteOnce volume (assumptions.md).
 gitSvc:
+  dbPool: 10
   storage: 20Gi
   storageClass: ""
-  resources: {}
+  tmpSize: 2Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
 
 migrate:
   # Seconds the Job may take, waits for PostgreSQL included.
   activeDeadlineSeconds: 600
+  # Seconds a service waits for the migrations before its init container
+  # fails (and is retried by Kubernetes).
+  waitSeconds: 900
 
 # ci-svc (git2-runner). Runners are not part of the chart: they need a
 # Docker daemon and run other people's code (R-05).
@@ -92,8 +122,9 @@ ci:
   # More than 1 needs an s3:// bucketURL: a file:// bucket is one
   # ReadWriteOnce volume.
   replicas: 1
-  # file:///var/lib/git2/bucket mounts a volume; s3://... uses the bucket
-  # and the credentials in extraEnvFrom.
+  dbPool: 10
+  # file:///var/lib/git2/bucket mounts a volume (kept on helm uninstall);
+  # s3://... uses the bucket and the credentials in extraEnvFrom.
   bucketURL: file:///var/lib/git2/bucket
   bucketStorage: 10Gi
   storageClass: ""
@@ -103,17 +134,14 @@ ci:
   # The runner port for build hosts, not behind the gateway (A-09).
   runner:
     service:
+      # NodePort or LoadBalancer need tlsSecret: runners send their token
+      # on every call.
       type: ClusterIP
       port: 9091
       nodePort: null
       annotations: {}
-    # A kubernetes.io/tls Secret. Runners send their token on every call,
-    # so expose 9091 beyond the cluster only with TLS.
+    # A kubernetes.io/tls Secret for 9091.
     tlsSecret: ""
-  # Who may reach 9091 when networkPolicy is on (build hosts' addresses).
-  runnerCIDRs: ["0.0.0.0/0"]
-
-# Ingress rules between the services (who may call whom). Needs a CNI that
-# enforces NetworkPolicy; kind's default one does.
-networkPolicy:
-  enabled: true
+    # Who may reach 9091 (the build hosts). Exposed Services keep the
+    # client's address (externalTrafficPolicy Local), so this sees them.
+    cidrs: ["0.0.0.0/0"]

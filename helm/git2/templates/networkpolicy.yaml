@@ -1,7 +1,8 @@
-{{- if .Values.networkPolicy.enabled }}
 {{- /*
 Who may call whom. A pod selected by a policy accepts only what a rule
-lists. The gateway has no policy: the Ingress controller, in its own
+lists. Always rendered: git-svc 9080 trusts X-Git2-User-Id and ci-svc 9090
+trusts every caller, so these policies are their only guard (no off switch).
+The CNI must enforce them; `helm test` checks that it does. The gateway has no policy: the Ingress controller, in its own
 namespace, must reach it. Kubelet probes are not affected.
 */ -}}
 {{- $root := . }}
@@ -47,10 +48,9 @@ spec:
     - ports:
         - {protocol: TCP, port: 9091}
       from:
-        {{- range $root.Values.ci.runnerCIDRs }}
+        {{- range $root.Values.ci.runner.cidrs }}
         - ipBlock: {cidr: {{ . | quote }}}
         {{- end }}
     {{- end }}
-{{- end }}
 {{- end }}
 {{- end }}

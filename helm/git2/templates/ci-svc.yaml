@@ -31,6 +31,10 @@ metadata:
   {{- end }}
 spec:
   type: {{ .Values.ci.runner.service.type }}
+  {{- if ne .Values.ci.runner.service.type "ClusterIP" }}
+  # Keeps the build host's address, so ci.runner.cidrs can match it.
+  externalTrafficPolicy: Local
+  {{- end }}
   selector:
     {{- include "git2.selector" $c | nindent 4 }}
   ports:
@@ -48,6 +52,10 @@ metadata:
   name: {{ include "git2.name" (dict "root" . "component" "ci-bucket") }}
   labels:
     {{- include "git2.labels" $c | nindent 4 }}
+  annotations:
+    # Artifacts outlive helm uninstall and ci.enabled=false, like the
+    # PostgreSQL and git-svc volumes; delete the claim by hand to drop them.
+    helm.sh/resource-policy: keep
 spec:
   accessModes: [ReadWriteOnce]
   {{- with .Values.ci.storageClass }}
@@ -77,7 +85,8 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "git2.labels" $c | nindent 8 }}
+        {{- include "git2.selector" $c | nindent 8 }}
+      {{- include "git2.podAnnotations" . | nindent 6 }}
     spec:
       automountServiceAccountToken: false
       # ci-svc waits up to 20 s for in-flight work on SIGTERM.
@@ -101,6 +110,7 @@ spec:
           env:
             {{- include "git2.secretEnv" (dict "root" . "name" "POSTGRES_DSN" "key" "postgres-dsn") | nindent 12 }}
             {{- include "git2.secretEnv" (dict "root" . "name" "GIT2_CI_SECRETS_KEY" "key" "ci-secrets-key") | nindent 12 }}
+            - {name: POSTGRES_MAX_CONNS, value: {{ .Values.ci.dbPool | quote }}}
             - {name: REDIS_ADDR, value: {{ include "git2.redisAddr" . | quote }}}
             - {name: GIT_SVC_GRPC_ADDR, value: {{ include "git2.gitSvcGRPC" . | quote }}}
             - {name: GIT2_CISVC_BUCKET_URL, value: {{ .Values.ci.bucketURL | quote }}}
