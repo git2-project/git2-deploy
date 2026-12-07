@@ -1,0 +1,105 @@
+{{- $c := dict "root" . "component" "gateway" }}
+# The one entry point (ADR 0004): /api to git2 core after the token check,
+# Git over HTTP to git-svc after sign-in, Dash and Admin. TLS ends at the
+# Ingress controller, so the gateway serves plain HTTP inside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "git2.name" $c }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+spec:
+  type: {{ .Values.gateway.service.type }}
+  selector:
+    {{- include "git2.selector" $c | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.gateway.service.port }}
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "git2.name" $c }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels:
+      {{- include "git2.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "git2.labels" $c | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "git2.podSecurity" (dict "uid" 65532) | nindent 8 }}
+      initContainers:
+        {{- include "git2.waitForMigrations" . | nindent 8 }}
+      containers:
+        - name: gateway
+          image: {{ include "git2.image" .Values.images.gateway }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- include "git2.containerSecurity" . | nindent 12 }}
+          env:
+            - {name: GATEWAY_PORT, value: "8000"}
+            - {name: GIT2_CORE_URL, value: {{ printf "http://%s-git2:8080" .Release.Name | quote }}}
+            - {name: GIT_SVC_GRPC_ADDR, value: {{ include "git2.gitSvcGRPC" . | quote }}}
+            - {name: GIT_SVC_HTTP_URL, value: {{ printf "http://%s-git-svc:9080" .Release.Name | quote }}}
+            - {name: REDIS_ADDR, value: {{ include "git2.redisAddr" . | quote }}}
+            {{- include "git2.secretEnv" (dict "root" . "name" "POSTGRES_DSN" "key" "postgres-dsn") | nindent 12 }}
+            {{- include "git2.secretEnv" (dict "root" . "name" "JWT_SECRET" "key" "jwt-secret") | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 8000}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.gateway.resources | nindent 12 }}
+{{- if .Values.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "git2.name" $c }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.ingress.tlsSecret }}
+  tls:
+    - secretName: {{ .Values.ingress.tlsSecret }}
+      {{- with .Values.ingress.host }}
+      hosts: [{{ . | quote }}]
+      {{- end }}
+  {{- end }}
+  rules:
+    - {{- with .Values.ingress.host }}
+      host: {{ . | quote }}
+      {{- end }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "git2.name" $c }}
+                port:
+                  name: http
+{{- end }}

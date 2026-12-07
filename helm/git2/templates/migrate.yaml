@@ -1,0 +1,42 @@
+{{- $c := dict "root" . "component" "migrate" }}
+# Applies git2's migrations/ (every service's schema) with migrate.sh, which
+# records applied files in schema_migrations, so a rerun is a no-op. A new
+# Job per release revision, because a Job's pod template cannot change.
+# Not a Helm hook: a pre-install hook would run before the chart's own
+# PostgreSQL exists. Services wait for it in their wait-for-migrations
+# init container instead.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-migrate-%d" .Release.Name .Release.Revision | trunc 63 | trimSuffix "-" }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "git2.labels" $c | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "git2.podSecurity" (dict "uid" 70) | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "git2.image" .Values.images.migrate }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- include "git2.containerSecurity" . | nindent 12 }}
+          env:
+            {{- include "git2.secretEnv" (dict "root" . "name" "POSTGRES_DSN" "key" "postgres-dsn") | nindent 12 }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              until pg_isready -q -d "$POSTGRES_DSN"; do echo "waiting for PostgreSQL"; sleep 2; done
+              exec /git2/helpers/dev/migrate.sh

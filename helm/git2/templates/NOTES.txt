@@ -1,0 +1,13 @@
+git2 is installing as release {{ .Release.Name }}.
+
+  Address:  {{ .Values.externalURL }}
+  Status:   kubectl get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+
+The gateway is the only entry point{{ if .Values.ingress.enabled }} (Ingress {{ printf "%s-gateway" .Release.Name }}){{ end }}.
+Services start once the migrate Job has applied every migration.
+{{- if .Values.ci.enabled }}
+
+CI: register a build host with a token from
+  kubectl exec deploy/{{ .Release.Name }}-ci-svc -- /usr/local/bin/ci-svc registration-token -description build-01
+Runners dial the {{ .Release.Name }}-ci-svc-runner Service on {{ .Values.ci.runner.service.port }}{{ if not .Values.ci.runner.tlsSecret }} (plain gRPC: set ci.runner.tlsSecret before exposing it){{ end }}.
+{{- end }}

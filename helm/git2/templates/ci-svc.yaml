@@ -1,0 +1,144 @@
+{{- if .Values.ci.enabled }}
+{{- $c := dict "root" . "component" "ci-svc" }}
+{{- $fileBucket := hasPrefix "file://" .Values.ci.bucketURL }}
+{{- if and $fileBucket (gt (int .Values.ci.replicas) 1) }}
+{{- fail "ci.replicas > 1 needs an s3:// ci.bucketURL: a file:// bucket is one ReadWriteOnce volume" }}
+{{- end }}
+# ci-svc (git2-runner): pipelines, jobs, runners, CI secrets. Stateless apart
+# from a file:// bucket. 9090 stays inside the cluster; 9091 is the runner
+# port for build hosts (A-09), with TLS from ci.runner.tlsSecret.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "git2.name" $c }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+spec:
+  selector:
+    {{- include "git2.selector" $c | nindent 4 }}
+  ports:
+    - {name: grpc, port: 9090}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "git2.name" (dict "root" . "component" "ci-svc-runner") }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+  {{- with .Values.ci.runner.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.ci.runner.service.type }}
+  selector:
+    {{- include "git2.selector" $c | nindent 4 }}
+  ports:
+    - name: runner
+      port: {{ .Values.ci.runner.service.port }}
+      targetPort: runner
+      {{- if and (eq .Values.ci.runner.service.type "NodePort") .Values.ci.runner.service.nodePort }}
+      nodePort: {{ .Values.ci.runner.service.nodePort }}
+      {{- end }}
+{{- if $fileBucket }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "git2.name" (dict "root" . "component" "ci-bucket") }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.ci.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.ci.bucketStorage }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "git2.name" $c }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+spec:
+  replicas: {{ .Values.ci.replicas }}
+  {{- if $fileBucket }}
+  # One pod holds the ReadWriteOnce bucket volume at a time.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "git2.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "git2.labels" $c | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      # ci-svc waits up to 20 s for in-flight work on SIGTERM.
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # fsGroup 65532 gives the bucket volume to ci-svc's uid (Compose needs
+      # a chown container for that).
+      securityContext:
+        {{- include "git2.podSecurity" (dict "uid" 65532) | nindent 8 }}
+      initContainers:
+        {{- include "git2.waitForMigrations" . | nindent 8 }}
+      containers:
+        - name: ci-svc
+          image: {{ include "git2.image" .Values.images.ciSvc }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- include "git2.containerSecurity" . | nindent 12 }}
+          env:
+            {{- include "git2.secretEnv" (dict "root" . "name" "POSTGRES_DSN" "key" "postgres-dsn") | nindent 12 }}
+            {{- include "git2.secretEnv" (dict "root" . "name" "GIT2_CI_SECRETS_KEY" "key" "ci-secrets-key") | nindent 12 }}
+            - {name: REDIS_ADDR, value: {{ include "git2.redisAddr" . | quote }}}
+            - {name: GIT_SVC_GRPC_ADDR, value: {{ include "git2.gitSvcGRPC" . | quote }}}
+            - {name: GIT2_CISVC_BUCKET_URL, value: {{ .Values.ci.bucketURL | quote }}}
+            {{- if .Values.ci.runner.tlsSecret }}
+            - {name: GIT2_CISVC_RUNNER_TLS_CERT, value: /etc/git2/tls/tls.crt}
+            - {name: GIT2_CISVC_RUNNER_TLS_KEY, value: /etc/git2/tls/tls.key}
+            {{- end }}
+          {{- with .Values.ci.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - {name: grpc, containerPort: 9090}
+            - {name: runner, containerPort: 9091}
+          readinessProbe:
+            grpc: {port: 9090}
+            periodSeconds: 5
+          livenessProbe:
+            grpc: {port: 9090}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.ci.resources | nindent 12 }}
+          volumeMounts:
+            {{- if $fileBucket }}
+            - {name: bucket, mountPath: {{ trimPrefix "file://" .Values.ci.bucketURL }}}
+            {{- end }}
+            {{- if .Values.ci.runner.tlsSecret }}
+            - {name: tls, mountPath: /etc/git2/tls, readOnly: true}
+            {{- end }}
+      volumes:
+        {{- if $fileBucket }}
+        - name: bucket
+          persistentVolumeClaim:
+            claimName: {{ include "git2.name" (dict "root" . "component" "ci-bucket") }}
+        {{- end }}
+        {{- if .Values.ci.runner.tlsSecret }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.ci.runner.tlsSecret }}
+        {{- end }}
+{{- end }}
