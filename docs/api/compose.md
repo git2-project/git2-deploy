@@ -123,7 +123,7 @@ Open an issue on git2-deploy, or note it in your version note under "Deploy (Cey
 4. where it writes (a volume, a tmpfs), and whether that data must be in the backup;
 5. its health or readiness check, if it has one.
 
-Deploy adds `images/<name>/Dockerfile`, the Compose service, and later the Helm templates.
+Deploy adds `images/<name>/Dockerfile`, the Compose service, and the Helm templates ([helm.md](helm.md)).
 
 ## Checking it
 
