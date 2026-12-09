@@ -76,15 +76,29 @@ Not in the archive:
 
 - `snapshot.json` is written after the archive is complete, and `latest` after that, each to a temporary name, synced and renamed. A failed snapshot removes its directory and leaves `latest` alone.
 - tar needs an entry's size before its content, and a dump or a bundle has none in advance. Each entry is first spooled to a file in a private `0700` directory under the target, hashed on the way, copied into the archive and removed. **Disk:** the target needs room for the archive plus the largest single entry.
+- **Open:** a crash mid-upload can also leave, in the bucket, an archive without `snapshot.json` (and, on a file target, a fileblob `*.tmp` file next to it). They are never restored; removing them is #40's startup cleanup.
 - **Open:** a crash mid-snapshot can leave that spool directory, which holds plain-text data, and a snapshot directory without `snapshot.json`. backup-svc runs one snapshot at a time, so at startup it removes `.spool-*` and every snapshot directory without `snapshot.json` (next backup-svc PR, #24).
 
 ## Uploading and reading back
 
-`Write` builds the snapshot in a local directory; `Publish` (`internal/snapshot/bucket.go`) then uploads it in the same order: the archive, `snapshot.json`, then `latest`. An object becomes readable only once its upload has finished, so no reader sees `snapshot.json` before the whole archive. A failed upload deletes what it wrote for that snapshot and leaves `latest` alone.
+`backup.Take` runs one snapshot: `Write` builds it in a local staging directory, `Publish` (`internal/snapshot/bucket.go`) uploads it, and the staging copy is removed either way.
 
-`Fetch` reads a snapshot back into a local directory for `Verify`:
-- It downloads no more of the archive than `snapshot.json` announces, plus one byte, so a swapped object cannot fill the disk.
+`Publish` uploads in the same order as `Write`: the archive, `snapshot.json`, then `latest`.
+- An object becomes readable only once its upload has finished, so no reader sees `snapshot.json` before the whole archive.
+- If the archive or `snapshot.json` fails, the cleanup deletes what was written for that snapshot and leaves `latest` alone. It runs on its own context, so a cancelled job still cleans up. A failed delete is part of the returned error.
+- A snapshot with its `snapshot.json` is complete. If only `latest` fails, the snapshot is kept and `latest` still names the previous one.
+
+`Fetch` reads a snapshot back into a local directory for `Verify`. Everything in the bucket is untrusted, `snapshot.json` included:
+- The caller passes a size ceiling. An archive that `snapshot.json` announces above it, or whose object size differs from the announced one, is refused before a byte is written.
+- It never downloads more than announced plus one byte.
 - A `latest` that names anything but `<time>_<uuid>` is `ErrDamaged`, so it cannot point outside `backups/`.
+- A failed `Fetch` removes its directory.
+
+**S3 client:** the wait for each response's headers is one minute, so a server that accepts the connection and never answers fails the run instead of stopping every later one. Plain `http` endpoints, which are allowed only on loopback, are always path style. Virtual-host style would send `<bucket>.localhost` to DNS or a proxy.
+
+**File target:** the directories backup-svc creates are 0700, even inside an existing world-readable directory. fileblob creates the files themselves as 0666 minus the umask, with no option to change that, so the directories keep them private. backup-svc should run with umask 077 (#40).
+
+**Disk:** staging needs room for the archive plus the largest single entry. With a file target on the same disk, the archive is briefly there twice, until `Take` removes the staging copy.
 
 Tests: `tests/snapshot/bucket_test.go`. `make test-bucket` runs the same path against a real MinIO.
 

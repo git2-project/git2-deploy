@@ -129,7 +129,7 @@ func TestFailedRunKeepsSchedule(t *testing.T) {
 }
 
 func TestEmptyOrBadScheduleNeverRuns(t *testing.T) {
-	for _, s := range []string{"", "not cron", "TZ=UTC 0 2 * * *"} {
+	for _, s := range []string{"", "not cron", "TZ=UTC 0 2 * * *", "0 0 31 2 *"} {
 		runs := run(t, s, at(8, 1, 59), 1, 5, func(*fakeClock) error { return nil })
 		if len(runs) != 0 {
 			t.Errorf("schedule %q ran at %v", s, runs)

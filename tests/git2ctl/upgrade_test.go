@@ -78,7 +78,9 @@ func TestUpgradeRefusesAConfigItCannotRead(t *testing.T) {
 		"other version": func(s string) string { return strings.Replace(s, "version: 1", "version: 2", 1) },
 		"no secrets":    func(s string) string { return s[:strings.Index(s, "\nsecrets:")+1] },
 		"backup over plain http": func(s string) string {
-			return s + "backup:\n  target: {kind: s3, bucket: b, region: r, endpoint: \"http://minio.example.test\"}\n  recipient: " + testRecipient + "\n"
+			// Complete but for the endpoint, so only the plain-http rule refuses it.
+			withKey := strings.Replace(s, "\nsecrets:\n", "\nsecrets:\n    backup: {access_key_id: AKIAEXAMPLE, secret_access_key: s3-secret-key}\n", 1)
+			return withKey + "backup:\n  target: {kind: s3, bucket: b, region: r, endpoint: \"http://minio.example.test\"}\n  recipient: " + testRecipient + "\n"
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -117,7 +119,7 @@ func TestUpgradeKeepsTheBackupSection(t *testing.T) {
 	path := filepath.Join(in.Dir, git2ctl.ConfigFile)
 	raw, _ := os.ReadFile(path)
 	withBackup := strings.Replace(string(raw), "\nsecrets:\n", "\nsecrets:\n    backup: {access_key_id: AKIAEXAMPLE, secret_access_key: s3-secret-key}\n", 1) +
-		"backup:\n  target: {kind: s3, bucket: acme-git2, region: eu-central-1}\n  recipient: " + testRecipient + "\n  schedule: \"0 2 * * *\"\n"
+		"backup:\n  target: {kind: s3, bucket: acme-git2, region: eu-central-1}\n  recipient: " + testRecipient + "\n  schedule: \"30 3 * * *\"\n"
 	if err := os.WriteFile(path, []byte(withBackup), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +130,7 @@ func TestUpgradeKeepsTheBackupSection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Backup == nil || c.Backup.Target.Bucket != "acme-git2" || c.Backup.Schedule != "0 2 * * *" ||
+	if c.Backup == nil || c.Backup.Target.Bucket != "acme-git2" || c.Backup.EffectiveSchedule() != "30 3 * * *" ||
 		c.Secrets.Backup.SecretAccessKey != "s3-secret-key" {
 		t.Errorf("after upgrade: backup %+v, key kept %v", c.Backup, c.Secrets.Backup.SecretAccessKey == "s3-secret-key")
 	}

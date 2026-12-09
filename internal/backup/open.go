@@ -3,15 +3,21 @@ package backup
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"gocloud.dev/blob"
 	"gocloud.dev/blob/fileblob"
 	"gocloud.dev/blob/s3blob"
 )
+
+const responseHeaderTimeout = time.Minute
 
 // Open opens the target as a bucket (gocloud.dev/blob), rooted at the
 // target's prefix. Snapshots go under snapshot.Prefix inside it. The caller
@@ -48,11 +54,19 @@ func openS3(ctx context.Context, t Target, creds Credentials) (*blob.Bucket, err
 		Region:      t.Region,
 		Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(creds.AccessKeyID, creds.SecretAccessKey, "")),
 	}
+	// A server that accepts the connection and never answers would hold
+	// the nightly run forever: bound the wait for each response's headers.
+	// Parts are 8 MiB, so a minute is generous.
+	cfg.HTTPClient = awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
+		tr.ResponseHeaderTimeout = responseHeaderTimeout
+	})
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
 		if t.Endpoint != "" {
 			o.BaseEndpoint = aws.String(t.Endpoint)
 		}
-		o.UsePathStyle = t.PathStyle
+		// Virtual-host style would send http://<bucket>.localhost to DNS or a
+		// proxy, off this machine: plain http is always path style.
+		o.UsePathStyle = t.PathStyle || strings.HasPrefix(t.Endpoint, "http://")
 	})
 	opts := &s3blob.Options{}
 	if t.Endpoint != "" {

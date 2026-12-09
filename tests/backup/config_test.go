@@ -32,6 +32,8 @@ func recipient(t *testing.T) string {
 	return id.Recipient().String()
 }
 
+func str(s string) *string { return &s }
+
 func s3Target() backup.Target {
 	return backup.Target{Kind: backup.KindS3, Bucket: "acme-git2", Prefix: "git2/", Region: "eu-central-1"}
 }
@@ -46,7 +48,7 @@ func TestValidate(t *testing.T) {
 	}
 	with := func(edit func(*backup.Target)) backup.Target { tg := s3Target(); edit(&tg); return tg }
 	cases := map[string]tc{
-		"file target":                {backup.Config{Target: file, Recipient: rcpt, Schedule: backup.DefaultSchedule}, backup.Credentials{}, true},
+		"file target":                {backup.Config{Target: file, Recipient: rcpt, Schedule: str(backup.DefaultSchedule)}, backup.Credentials{}, true},
 		"s3 target on AWS":           {backup.Config{Target: s3Target(), Recipient: rcpt}, s3Creds, true},
 		"MinIO on this machine":      {backup.Config{Target: with(func(t *backup.Target) { t.Endpoint = "http://127.0.0.1:9000"; t.PathStyle = true }), Recipient: rcpt}, s3Creds, true},
 		"https endpoint":             {backup.Config{Target: with(func(t *backup.Target) { t.Endpoint = "https://s3.example.test" }), Recipient: rcpt}, s3Creds, true},
@@ -60,9 +62,12 @@ func TestValidate(t *testing.T) {
 		"file target with a key":     {backup.Config{Target: file, Recipient: rcpt}, s3Creds, false},
 		"unknown kind":               {backup.Config{Target: backup.Target{Kind: "gcs"}, Recipient: rcpt}, backup.Credentials{}, false},
 		"no recipient":               {backup.Config{Target: file}, backup.Credentials{}, false},
-		"bad schedule":               {backup.Config{Target: file, Recipient: rcpt, Schedule: "every night"}, backup.Credentials{}, false},
-		"schedule with a zone":       {backup.Config{Target: file, Recipient: rcpt, Schedule: "CRON_TZ=Europe/Istanbul 0 2 * * *"}, backup.Credentials{}, false},
-		"descriptor schedule":        {backup.Config{Target: file, Recipient: rcpt, Schedule: "@daily"}, backup.Credentials{}, false},
+		"bad schedule":               {backup.Config{Target: file, Recipient: rcpt, Schedule: str("every night")}, backup.Credentials{}, false},
+		"schedule with a zone":       {backup.Config{Target: file, Recipient: rcpt, Schedule: str("CRON_TZ=Europe/Istanbul 0 2 * * *")}, backup.Credentials{}, false},
+		"never-matching schedule":    {backup.Config{Target: file, Recipient: rcpt, Schedule: str("0 0 31 2 *")}, backup.Credentials{}, false},
+		"schedule turned off":        {backup.Config{Target: file, Recipient: rcpt, Schedule: str("")}, backup.Credentials{}, true},
+		"file target with a prefix":  {backup.Config{Target: backup.Target{Kind: backup.KindFile, Path: "/var/backups/git2", Prefix: "x/"}, Recipient: rcpt}, backup.Credentials{}, false},
+		"descriptor schedule":        {backup.Config{Target: file, Recipient: rcpt, Schedule: str("@daily")}, backup.Credentials{}, false},
 	}
 	for name, c := range cases {
 		err := c.cfg.Validate(c.creds)
@@ -95,7 +100,7 @@ func TestCredentialsAreRedacted(t *testing.T) {
 		Creds  backup.Credentials
 	}{s3Target(), s3Creds}
 	var out bytes.Buffer
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
 		fmt.Fprintf(&out, verb+"\n", s3Creds)
 		fmt.Fprintf(&out, verb+"\n", wrapped)
 	}
@@ -117,5 +122,45 @@ func TestCredentialsAreRedacted(t *testing.T) {
 	}
 	if !strings.Contains(string(y), secretKey) {
 		t.Errorf("git2.yaml would lose the key: %s", y)
+	}
+}
+
+// A private key pasted where the public key belongs is named as such and
+// never echoed back.
+func TestRecipientErrorNeverEchoes(t *testing.T) {
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := backup.Target{Kind: backup.KindFile, Path: "/var/backups/git2"}
+	for _, bad := range []string{id.String(), "age1" + strings.Repeat("q", 20) + secretKey} {
+		err := backup.Config{Target: file, Recipient: bad}.Validate(backup.Credentials{})
+		if err == nil {
+			t.Fatalf("recipient %q accepted", bad[:12])
+		}
+		if strings.Contains(err.Error(), bad) || strings.Contains(err.Error(), secretKey) {
+			t.Errorf("error echoes the input: %v", err)
+		}
+	}
+	err = backup.Config{Target: file, Recipient: id.String()}.Validate(backup.Credentials{})
+	if !strings.Contains(err.Error(), "private key") {
+		t.Errorf("error does not name the mistake: %v", err)
+	}
+}
+
+// git2.yaml without a schedule key backs up nightly; an explicit "" is off.
+func TestScheduleDefault(t *testing.T) {
+	for body, want := range map[string]string{
+		"recipient: x\n":                 backup.DefaultSchedule,
+		"recipient: x\nschedule: \"\"\n": "",
+		"schedule: \"30 3 * * *\"\n":     "30 3 * * *",
+	} {
+		var c backup.Config
+		if err := yaml.Unmarshal([]byte(body), &c); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.EffectiveSchedule(); got != want {
+			t.Errorf("%q: schedule %q, want %q", body, got, want)
+		}
 	}
 }

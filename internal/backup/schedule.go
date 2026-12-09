@@ -34,6 +34,11 @@ func ParseSchedule(expr string) (cron.Schedule, error) {
 	if spec, ok := s.(*cron.SpecSchedule); ok {
 		spec.Location = time.UTC
 	}
+	// A date that never comes ("0 0 31 2 *") has a zero Next: the
+	// scheduler would read that as "now" and run back to back.
+	if s.Next(time.Now().UTC()).IsZero() {
+		return nil, fmt.Errorf("backup schedule %q never runs", expr)
+	}
 	return s, nil
 }
 
@@ -81,6 +86,8 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		var at time.Time
 		if sched != nil {
 			at = sched.Next(now().UTC())
+		}
+		if !at.IsZero() {
 			wait = at.Sub(now())
 		}
 		select {
@@ -88,7 +95,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-after(wait):
 		}
-		if sched == nil || now().Before(at) {
+		if at.IsZero() || now().Before(at) {
 			continue
 		}
 		log.Info("scheduled snapshot starting", "scheduled_for", at)

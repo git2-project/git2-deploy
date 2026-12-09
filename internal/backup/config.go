@@ -6,6 +6,7 @@ package backup
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/url"
@@ -21,9 +22,9 @@ const (
 	KindS3   = "s3"
 )
 
-// DefaultSchedule is the schedule git2.yaml starts with: 02:00 UTC every
-// night. backup-svc's backup_settings (#40) takes over once an admin changes
-// it in the Console.
+// DefaultSchedule applies when git2.yaml's backup section has no schedule
+// key: 02:00 UTC every night. backup-svc's backup_settings (#40) takes over
+// once an admin changes it in the Console.
 const DefaultSchedule = "0 2 * * *"
 
 // Config is the backup section of git2.yaml. The target and the recipient
@@ -35,9 +36,17 @@ type Config struct {
 	Target Target `yaml:"target"`
 	// Recipient is the operator's age X25519 public key ("age1...").
 	Recipient string `yaml:"recipient"`
-	// Schedule is a five-field cron expression in UTC; empty turns
-	// scheduled snapshots off.
-	Schedule string `yaml:"schedule"`
+	// Schedule is a five-field cron expression in UTC. Missing means
+	// DefaultSchedule; an explicit "" turns scheduled snapshots off.
+	Schedule *string `yaml:"schedule,omitempty"`
+}
+
+// EffectiveSchedule is the cron expression scheduled snapshots follow.
+func (c Config) EffectiveSchedule() string {
+	if c.Schedule == nil {
+		return DefaultSchedule
+	}
+	return *c.Schedule
 }
 
 // Target is where snapshots go: a directory on this server, or an
@@ -71,6 +80,8 @@ type Credentials struct {
 
 const redacted = "[redacted]"
 
+// Format covers every verb (%d, %x ... included), not only %v and %s.
+func (Credentials) Format(f fmt.State, _ rune)   { _, _ = io.WriteString(f, redacted) }
 func (Credentials) String() string               { return redacted }
 func (Credentials) GoString() string             { return redacted }
 func (Credentials) LogValue() slog.Value         { return slog.StringValue(redacted) }
@@ -79,10 +90,15 @@ func (Credentials) MarshalJSON() ([]byte, error) { return []byte(`"` + redacted 
 // Validate checks the section as git2ctl reads git2.yaml, so a mistake is
 // found when the operator saves it, not at 02:00.
 func (c Config) Validate(creds Credentials) error {
-	if _, err := age.ParseX25519Recipient(c.Recipient); err != nil {
-		return fmt.Errorf("backup.recipient must be an age public key (age1...): %w", err)
+	// The input is never echoed: an operator who pastes the private key
+	// here would see it in the error.
+	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(c.Recipient)), "AGE-SECRET-KEY-") {
+		return errors.New("backup.recipient holds an age private key: put the public key (age1...) here and keep the private key off this server")
 	}
-	if _, err := ParseSchedule(c.Schedule); err != nil {
+	if _, err := age.ParseX25519Recipient(c.Recipient); err != nil {
+		return errors.New("backup.recipient must be an age public key (age1...)")
+	}
+	if _, err := ParseSchedule(c.EffectiveSchedule()); err != nil {
 		return err
 	}
 	return c.Target.validate(creds)
@@ -94,8 +110,8 @@ func (t Target) validate(creds Credentials) error {
 		if !filepath.IsAbs(t.Path) {
 			return errors.New("backup.target.path must be an absolute directory")
 		}
-		if t.Bucket != "" || t.Endpoint != "" || creds != (Credentials{}) {
-			return errors.New("a file target takes only backup.target.path")
+		if t != (Target{Kind: KindFile, Path: t.Path}) || creds != (Credentials{}) {
+			return errors.New("a file target takes only backup.target.path, and no key in secrets.backup")
 		}
 		return nil
 	case KindS3:

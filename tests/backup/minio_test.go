@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -114,12 +115,9 @@ func TestScheduledSnapshotLandsInMinIOAndOnDisk(t *testing.T) {
 		Job: func(ctx context.Context) error {
 			defer func() { clock.stop(); cancel() }()
 			in := input(t, id.Recipient().String(), clock.Now())
-			if _, jobErr = snapshot.Write(ctx, staging, in); jobErr != nil {
-				return jobErr
-			}
 			published = snapshot.DirName(in.CreatedAt, in.ID)
 			for _, b := range targets {
-				if jobErr = snapshot.Publish(ctx, b, staging, published); jobErr != nil {
+				if _, jobErr = backup.Take(ctx, b, staging, in); jobErr != nil {
 					return jobErr
 				}
 			}
@@ -138,7 +136,7 @@ func TestScheduledSnapshotLandsInMinIOAndOnDisk(t *testing.T) {
 		if err != nil || latest != published {
 			t.Fatalf("%s: latest = %q, %v; want %q", name, latest, err, published)
 		}
-		dir, err := snapshot.Fetch(ctx, b, latest, t.TempDir())
+		dir, err := snapshot.Fetch(ctx, b, latest, t.TempDir(), 1<<30)
 		if err != nil {
 			t.Fatalf("%s: fetch: %v", name, err)
 		}
@@ -148,11 +146,14 @@ func TestScheduledSnapshotLandsInMinIOAndOnDisk(t *testing.T) {
 	}
 }
 
-// A wrong key fails the upload with an error that does not carry it, and
-// leaves nothing in the bucket.
+// A wrong key in git2.yaml fails, even with the right key in the
+// environment: nothing is read from AWS_* (open.go). The error does not
+// carry the key.
 func TestWrongKeyFailsCleanly(t *testing.T) {
 	ctx := context.Background()
 	tg, creds := minioTarget(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", creds.AccessKeyID)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", creds.SecretAccessKey)
 	tg.Prefix = "wrong-key/"
 	wrong := backup.Credentials{AccessKeyID: creds.AccessKeyID, SecretAccessKey: "wrong-" + creds.SecretAccessKey}
 	b, err := backup.Open(ctx, tg, wrong)
@@ -183,5 +184,94 @@ func TestWrongKeyFailsCleanly(t *testing.T) {
 	defer right.Close()
 	if obj, _ := right.List(&blob.ListOptions{}).Next(ctx); obj != nil {
 		t.Errorf("the bucket holds %s after a failed publish", obj.Key)
+	}
+}
+
+// On a real S3 server, a publish that fails after the archive went up
+// deletes the archive (the memblob test cannot fail a Delete the way S3
+// can) and leaves latest alone.
+func TestFailedPublishCleansUpOnS3(t *testing.T) {
+	ctx := context.Background()
+	tg, creds := minioTarget(t)
+	tg.Prefix = "cleanup/"
+	b, err := backup.Open(ctx, tg, creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	staging := t.TempDir()
+	in := input(t, id.Recipient().String(), time.Now().UTC().Truncate(time.Second))
+	if _, err := snapshot.Write(ctx, staging, in); err != nil {
+		t.Fatal(err)
+	}
+	name := snapshot.DirName(in.CreatedAt, in.ID)
+	if err := os.Remove(filepath.Join(staging, name, snapshot.IndexName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshot.Publish(ctx, b, staging, name); err == nil {
+		t.Fatal("publish without snapshot.json succeeded")
+	}
+	if obj, _ := b.List(&blob.ListOptions{}).Next(ctx); obj != nil {
+		t.Errorf("the bucket holds %s after a failed publish", obj.Key)
+	}
+}
+
+// The cleanup runs on its own context. On S3 a Delete with the cancelled
+// job context fails, so a job stopped after the archive went up (shutdown,
+// timeout) would otherwise leave it behind.
+func TestCancelledPublishCleansUpOnS3(t *testing.T) {
+	tg, creds := minioTarget(t)
+	tg.Prefix = "cancelled/"
+	b, err := backup.Open(context.Background(), tg, creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	staging := t.TempDir()
+	in := input(t, id.Recipient().String(), time.Now().UTC().Truncate(time.Second))
+	if _, err := snapshot.Write(context.Background(), staging, in); err != nil {
+		t.Fatal(err)
+	}
+	name := snapshot.DirName(in.CreatedAt, in.ID)
+	// snapshot.json becomes a named pipe: Publish blocks on it after the
+	// archive is up.
+	index := filepath.Join(staging, name, snapshot.IndexName)
+	body, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(index); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(index, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- snapshot.Publish(ctx, b, staging, name) }()
+	time.Sleep(500 * time.Millisecond)
+	if ok, _ := b.Exists(context.Background(), snapshot.Prefix+name+"/"+snapshot.ArchiveName); !ok {
+		t.Fatal("the archive is not up yet; the test cannot cancel after it")
+	}
+	cancel()
+	w, err := os.OpenFile(index, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write(body)
+	_ = w.Close()
+	if err := <-done; err == nil {
+		t.Fatal("a cancelled publish succeeded")
+	}
+	if obj, _ := b.List(&blob.ListOptions{}).Next(context.Background()); obj != nil {
+		t.Errorf("the bucket holds %s after a cancelled publish", obj.Key)
 	}
 }

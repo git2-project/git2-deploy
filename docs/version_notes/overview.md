@@ -21,7 +21,7 @@ Notes live in `<year>/<month>/<day>_<month>.md`.
 
 | Date | What changed | Affects | Tag |
 |---|---|---|---|
-| [9 Dec](2026/12/09_12.md) | Backup targets in `git2.yaml`: an S3-compatible bucket or a directory, the S3 key in `secrets.backup`, the age recipient and a UTC cron schedule (`0 2 * * *`). `git2ctl upgrade` checks them. Console: `display_name` never carries an endpoint or a key. | Console, CI | 🟢 New |
+| [9 Dec](2026/12/09_12.md) | Backup targets in `git2.yaml`: an S3-compatible bucket or a directory, the S3 key in `secrets.backup`, the age recipient and a UTC cron schedule (02:00 when the key is missing). `git2ctl upgrade` checks them. Console: `display_name` never carries an endpoint or a key. | Console, CI | 🟢 New |
 | [2 Dec](2026/12/02_12.md) | ci-svc in Compose (`--profile ci`) and `git2ctl install --with-ci`: runner port 9091 on loopback, health check, git-svc delivers pushes to ci-svc. `git2.yaml` keeps `GIT2_CI_SECRETS_KEY` for backups. git2ctl's default git2-codeplane is now `v0.4.0`. Fix: git2 core gets `GIT2_EXTERNAL_URL`, without which it no longer started. | CI, Codeplane, Dash | 🟢 New |
 
 ## 2026 · November
