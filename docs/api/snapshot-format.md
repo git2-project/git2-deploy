@@ -14,6 +14,7 @@ backups/
   latest                     key of the newest succeeded snapshot directory, written last
 ```
 
+- The bucket is a `git2.yaml` target ([git2ctl.md](git2ctl.md#git2yaml)): an S3-compatible bucket (AWS S3, R2, MinIO ...) or a directory on the server. A directory holds exactly this layout, so a restore reads it in place. With a `prefix`, `backups/` sits under it.
 - The directory name starts with the UTC time, so a plain listing is in time order.
 - `snapshot.json` and `latest` are written only after the archive upload has finished. A snapshot without `snapshot.json` is incomplete and is never restored.
 
@@ -76,6 +77,16 @@ Not in the archive:
 - `snapshot.json` is written after the archive is complete, and `latest` after that, each to a temporary name, synced and renamed. A failed snapshot removes its directory and leaves `latest` alone.
 - tar needs an entry's size before its content, and a dump or a bundle has none in advance. Each entry is first spooled to a file in a private `0700` directory under the target, hashed on the way, copied into the archive and removed. **Disk:** the target needs room for the archive plus the largest single entry.
 - **Open:** a crash mid-snapshot can leave that spool directory, which holds plain-text data, and a snapshot directory without `snapshot.json`. backup-svc runs one snapshot at a time, so at startup it removes `.spool-*` and every snapshot directory without `snapshot.json` (next backup-svc PR, #24).
+
+## Uploading and reading back
+
+`Write` builds the snapshot in a local directory; `Publish` (`internal/snapshot/bucket.go`) then uploads it in the same order: the archive, `snapshot.json`, then `latest`. An object becomes readable only once its upload has finished, so no reader sees `snapshot.json` before the whole archive. A failed upload deletes what it wrote for that snapshot and leaves `latest` alone.
+
+`Fetch` reads a snapshot back into a local directory for `Verify`:
+- It downloads no more of the archive than `snapshot.json` announces, plus one byte, so a swapped object cannot fill the disk.
+- A `latest` that names anything but `<time>_<uuid>` is `ErrDamaged`, so it cannot point outside `backups/`.
+
+Tests: `tests/snapshot/bucket_test.go`. `make test-bucket` runs the same path against a real MinIO.
 
 ## Encryption
 

@@ -46,6 +46,11 @@ func LoadConfig(dir string) (*Config, error) {
 	if c.Secrets.PostgresPassword == "" || c.Secrets.JWTSecret == "" {
 		return nil, fmt.Errorf("%s has no secrets: restore it from the backup, it cannot be regenerated", ConfigFile)
 	}
+	if c.Backup != nil {
+		if err := c.Backup.Validate(c.Secrets.Backup); err != nil {
+			return nil, fmt.Errorf("%s: %w", ConfigFile, err)
+		}
+	}
 	return &c, nil
 }
 
