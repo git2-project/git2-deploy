@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -65,8 +64,9 @@ func openS3(ctx context.Context, t Target, creds Credentials) (*blob.Bucket, err
 			o.BaseEndpoint = aws.String(t.Endpoint)
 		}
 		// Virtual-host style would send http://<bucket>.localhost to DNS or a
-		// proxy, off this machine: plain http is always path style.
-		o.UsePathStyle = t.PathStyle || strings.HasPrefix(t.Endpoint, "http://")
+		// proxy, off this machine: plain http is always path style. The
+		// scheme is read the way checkEndpoint reads it, so "HTTP://" counts.
+		o.UsePathStyle = t.PathStyle || isPlainHTTP(t.Endpoint)
 	})
 	opts := &s3blob.Options{}
 	if t.Endpoint != "" {

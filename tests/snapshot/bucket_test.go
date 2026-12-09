@@ -319,8 +319,9 @@ func TestArchiveBeforeIndex(t *testing.T) {
 	}
 }
 
-// The cleanup runs on its own context: a job cancelled after the archive
-// went up (shutdown, timeout) still removes it.
+// A job cancelled after the archive went up (shutdown, timeout) still
+// removes it. memblob ignores the context of Delete, so this does not prove
+// the cleanup's own context; TestCancelledPublishCleansUpOnS3 (MinIO) does.
 func TestCancelledPublishRemovesTheArchive(t *testing.T) {
 	f, name := staged(t)
 	feed := fifo(t, filepath.Join(f.dir(), snapshot.IndexName))

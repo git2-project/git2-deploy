@@ -15,6 +15,12 @@ import (
 // virtual-host style would send http://<bucket>.localhost to DNS or a
 // proxy instead.
 func TestPlainHTTPStaysOnThisMachine(t *testing.T) {
+	for _, scheme := range []string{"http", "HTTP", "Http"} {
+		t.Run(scheme, func(t *testing.T) { pathStyleOn(t, scheme) })
+	}
+}
+
+func pathStyleOn(t *testing.T, scheme string) {
 	var mu sync.Mutex
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -25,7 +31,7 @@ func TestPlainHTTPStaysOnThisMachine(t *testing.T) {
 	}))
 	defer srv.Close()
 	port := srv.URL[strings.LastIndex(srv.URL, ":"):]
-	tg := backup.Target{Kind: backup.KindS3, Bucket: "acme-git2", Region: "us-east-1", Endpoint: "http://localhost" + port}
+	tg := backup.Target{Kind: backup.KindS3, Bucket: "acme-git2", Region: "us-east-1", Endpoint: scheme + "://localhost" + port}
 	b, err := backup.Open(context.Background(), tg, s3Creds)
 	if err != nil {
 		t.Fatal(err)

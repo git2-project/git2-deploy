@@ -153,6 +153,11 @@ func checkEndpoint(endpoint string) error {
 	return errors.New("backup.target.endpoint must be https (plain http only for 127.0.0.1 or localhost)")
 }
 
+func isPlainHTTP(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	return err == nil && u.Scheme == "http"
+}
+
 // DisplayName is the target for people to read (backup.v1
 // BackupTarget.display_name): no credentials, no endpoint, no query.
 func (t Target) DisplayName() string {
