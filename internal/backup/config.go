@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"filippo.io/age"
+
+	"github.com/git2-project/git2-deploy/internal/snapshot"
 )
 
 // Target kinds in git2.yaml. They match backup.v1 BackupTarget.Kind.
@@ -159,10 +161,12 @@ func isPlainHTTP(endpoint string) bool {
 }
 
 // DisplayName is the target for people to read (backup.v1
-// BackupTarget.display_name): no credentials, no endpoint, no query.
+// BackupTarget.display_name): where the snapshots are, as in the
+// contract's "s3://acme-git2/backups/", so <display_name>latest is the
+// pointer git2ctl restore reads. No credentials, no endpoint, no query.
 func (t Target) DisplayName() string {
 	if t.Kind == KindFile {
-		return "file://" + filepath.ToSlash(t.Path) + "/"
+		return "file://" + filepath.ToSlash(t.Path) + "/" + snapshot.Prefix
 	}
-	return "s3://" + t.Bucket + "/" + t.Prefix
+	return "s3://" + t.Bucket + "/" + t.Prefix + snapshot.Prefix
 }

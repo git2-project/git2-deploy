@@ -31,7 +31,7 @@ func pathStyleOn(t *testing.T, scheme string) {
 	}))
 	defer srv.Close()
 	port := srv.URL[strings.LastIndex(srv.URL, ":"):]
-	tg := backup.Target{Kind: backup.KindS3, Bucket: "acme-git2", Region: "us-east-1", Endpoint: scheme + "://localhost" + port}
+	tg := backup.Target{Kind: backup.KindS3, Bucket: "acme-git2", Prefix: "git2/", Region: "us-east-1", Endpoint: scheme + "://localhost" + port}
 	b, err := backup.Open(context.Background(), tg, s3Creds)
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +42,17 @@ func pathStyleOn(t *testing.T, scheme string) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seen) == 0 || seen[0] != "localhost"+port+" /acme-git2/backups/latest" {
-		t.Errorf("requests = %q, want path style on localhost%s", seen, port)
+	if len(seen) == 0 || seen[0] != "localhost"+port+" /acme-git2/git2/backups/latest" {
+		t.Errorf("requests = %q, want path style on localhost%s, under the target's prefix", seen, port)
+	}
+}
+
+// Open checks the target itself: backup-svc may call it without going
+// through git2ctl's LoadConfig.
+func TestOpenRefusesPlainHTTPToAnotherHost(t *testing.T) {
+	tg := backup.Target{Kind: backup.KindS3, Bucket: "acme-git2", Region: "us-east-1", Endpoint: "http://minio.example.test"}
+	if b, err := backup.Open(context.Background(), tg, s3Creds); err == nil {
+		b.Close()
+		t.Fatal("Open built a client for plain http to another host")
 	}
 }

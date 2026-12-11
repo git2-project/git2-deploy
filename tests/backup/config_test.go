@@ -83,11 +83,11 @@ func TestValidate(t *testing.T) {
 func TestDisplayNameHasNoSecrets(t *testing.T) {
 	tg := s3Target()
 	tg.Endpoint = "https://s3.example.test"
-	if got := tg.DisplayName(); got != "s3://acme-git2/git2/" {
+	if got := tg.DisplayName(); got != "s3://acme-git2/git2/backups/" {
 		t.Errorf("display name = %q", got)
 	}
 	file := backup.Target{Kind: backup.KindFile, Path: "/var/backups/git2"}
-	if got := file.DisplayName(); got != "file:///var/backups/git2/" {
+	if got := file.DisplayName(); got != "file:///var/backups/git2/backups/" {
 		t.Errorf("display name = %q", got)
 	}
 }

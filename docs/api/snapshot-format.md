@@ -15,6 +15,7 @@ backups/
 ```
 
 - The bucket is a `git2.yaml` target ([git2ctl.md](git2ctl.md#git2yaml)): an S3-compatible bucket (AWS S3, R2, MinIO ...) or a directory on the server. A directory holds exactly this layout, so a restore reads it in place. With a `prefix`, `backups/` sits under it.
+- The key in `secrets.backup` is backup-svc's alone, limited to `<prefix>backups/*`, never shared with another lane. A snapshot is encrypted to a public key and carries no signature, so anyone who can write here could plant one that `Verify` accepts. **Open:** decide how a restore checks who wrote a snapshot before `git2ctl restore` reads from the bucket.
 - The directory name starts with the UTC time, so a plain listing is in time order.
 - `snapshot.json` and `latest` are written only after the archive upload has finished. A snapshot without `snapshot.json` is incomplete and is never restored.
 
@@ -77,7 +78,7 @@ Not in the archive:
 
 - `snapshot.json` is written after the archive is complete, and `latest` after that, each to a temporary name, synced and renamed. A failed snapshot removes its directory and leaves `latest` alone.
 - tar needs an entry's size before its content, and a dump or a bundle has none in advance. Each entry is first spooled to a file in a private `0700` directory under the target, hashed on the way, copied into the archive and removed. **Disk:** the target needs room for the archive plus the largest single entry.
-- **Open:** a crash mid-upload can also leave, in the bucket, an archive without `snapshot.json` (and, on a file target, a fileblob `*.tmp` file next to it). They are never restored; removing them is #40's startup cleanup.
+- **Open:** a crash mid-upload can also leave, on a file target, an archive without `snapshot.json` and a fileblob `*.tmp` file next to it. They are never restored; removing them is #40's startup cleanup. On S3 an archive over 16 MiB goes up in parts, and an upload that never completes leaves no object, only parts that a listing does not show and that are still billed. Give the bucket a lifecycle rule `AbortIncompleteMultipartUpload` after 1 day on `<prefix>backups/`, or have #40's cleanup abort them.
 - **Open:** a crash mid-snapshot can leave that spool directory, which holds plain-text data, and a snapshot directory without `snapshot.json`. backup-svc runs one snapshot at a time, so at startup it removes `.spool-*` and every snapshot directory without `snapshot.json` (next backup-svc PR, #24).
 
 ## Uploading and reading back
