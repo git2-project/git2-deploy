@@ -2,7 +2,7 @@
 
 The gateway is the one HTTPS entry point of a git2 instance (WBS-1.2, W2–W3). This page is the contract other lanes build against: which paths go where, what is checked, and what upstreams receive. Where the gateway runs is proposed in [ADR 0004](../decisions/0004-gateway-is-its-own-process.md).
 
-**Status:** v0.1 (6 Nov), aligned with auth-svc (git2#14, git2#18), git-svc Smart HTTP (git2-codeplane#5) and the dash-api contract (git2#17). Built in git2: `/api` and the web apps (git2#21), the Git route and `/readyz` (git2#24), TLS (git2#25). Compose runs it ([compose.md](compose.md)).
+**Status:** v0.1 (6 Nov), aligned with auth-svc (git2#14, git2#18), git-svc Smart HTTP (git2-codeplane#5) and the dash-api contract (git2#17). Built in git2: `/api` and the web apps (git2#21), the Git route and `/readyz` (git2#24), TLS (git2#25). Compose runs it ([compose.md](compose.md)). Personal access tokens on `/api` and as the only Git password: git2#63 (WBS-3.2), effective once it merges.
 
 ## Routes
 
@@ -30,19 +30,22 @@ The gateway **authenticates; it does not authorize.** It decides who the caller 
 ### API (`/api/*`)
 
 - `Authorization: Bearer <access token>`. The gateway runs auth-svc's own check (`authsvc.RequireAuth`): HS256, `exp` required, the JTI is not revoked (`revoked:<jti>` in Redis), and the token was not issued before its user was disabled (`disabled:<uid>` in Redis).
+- **Or a personal access token** (`Authorization: Bearer git2_pat_...`, git2#63). The gateway checks it in PostgreSQL on every request, with no cache: not revoked, not expired, its user active, and made after the user was last disabled. A `read` token may only use `GET` and `HEAD`; any other method gets `403`. Where a token is refused by the service (admin-api, `/api/auth/tokens`), the answer is `403`, not `401`, so clients keep a valid token.
 - A missing, invalid, expired or revoked token, or a disabled user, gets `401 {"error": "..."}` and never reaches git2 core.
+- **Invalid personal access tokens are limited per client IP:** after 30 unknown, expired or revoked tokens in a minute, the check answers `429` with `Retry-After: 60`. It fails open on a Redis fault and never affects sessions.
+- **Database fault** during a personal access token check: `503`, never `401`.
 - **Redis fault:** the revoked and disabled checks fail open, as in auth-svc (agreed in git2#14). The token's signature and expiry are still checked, so the worst case is a revoked token that works until it expires (`JWT_EXPIRY`, 15 min). The gateway logs each such request at WARN.
 - The gateway forwards `Authorization` unchanged. **Services verify the token again** with `authsvc.RequireAuth` and read the caller with `authsvc.UserID(ctx)`. They do not read `X-Git2-User-Id`, which the gateway does not set on `/api/*`.
 
 ### Git over HTTPS (`*.git/*`)
 
-- HTTP Basic auth, as every Git client sends it. The username is the git2 **username**, the password the account password.
-  - W2–W3: the gateway checks them with auth-svc's own `authsvc.Credentials` (lookup by username, bcrypt, Login's rules) and refuses inactive accounts. Disabling a user clears `is_active`, so the password path needs no Redis marker.
-  - W6: personal access tokens (WBS-3.2) replace passwords for Git.
-- An anonymous request, a wrong password or a disabled account gets `401` with `WWW-Authenticate: Basic realm="git2"`, so the Git client asks for credentials.
+- HTTP Basic auth, as every Git client sends it. The username is the git2 **username**, the password a **personal access token** of that user (git2#63). **The account password no longer works for Git**; it was a stopgap until tokens arrived (W2 to W5).
+  - The gateway checks the token with auth-svc's `authsvc.Credentials`: the same rules as on `/api`, and the username must be the token owner's.
+  - **Push needs the `write` scope:** `git-receive-pack` and its `info/refs` with a `read` token get `403`, with a message the Git client prints. Fetch and clone work with either scope.
+- An anonymous request, an unknown, expired or revoked token, another user's name or a disabled account gets `401` with `WWW-Authenticate: Basic realm="git2"`, so the Git client asks for credentials.
 - If the database or Redis cannot answer, the gateway returns `503`, never `401`.
 - Only the Smart HTTP paths are served, each with its one method: `GET info/refs`, `POST git-upload-pack`, `POST git-receive-pack`. Another method gets `405` with `Allow`; any other path under `.git` gets `404`.
-- The client's `Authorization` header (its password) is not passed to git-svc.
+- The client's `Authorization` header (its token) is not passed to git-svc.
 - **Who may use a repository (v0):** only its owner. `<owner>` must be the signed-in user's username; the gateway then calls `FindRepository(owner_id, name)` on git-svc and forwards by repository ID. git-svc never sees names (git2-codeplane ADR 0002). Any other owner, and an unknown repository, get `404`. Repository roles, teams and visibility replace this rule when they exist (dash-api contract, open questions 3 and 4).
 
 ## What upstreams receive
@@ -87,10 +90,11 @@ Every error from the gateway itself is JSON, `{"error": "<message>"}`, like git2
 | Status | When |
 |---|---|
 | 401 | sign-in missing or invalid |
+| 403 | a `read` personal access token on a write: any method but `GET`/`HEAD` on `/api`, or a Git push |
 | 404 | no route, or a repository the user may not see |
 | 405 | Git: wrong method for the Smart HTTP path, with `Allow` |
 | 413 | body over the limit |
-| 429 | rate limit (W5), or too many failed Git sign-ins; with `Retry-After` |
+| 429 | rate limit (W5), too many failed Git sign-ins, or too many invalid personal access tokens from one IP; with `Retry-After` |
 | 502 | upstream answered with a broken response |
 | 503 | upstream, the database or Redis not reachable (except the fail-open API checks above) |
 
