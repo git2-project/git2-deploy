@@ -189,6 +189,35 @@ func TestUpgradeAddsAMissingCIKeyAndKeepsTheOtherSecrets(t *testing.T) {
 	}
 }
 
+// An instance on an image git2ctl once chose by default moves to today's
+// default; an image the operator chose stays.
+func TestUpgradeMovesAnOldDefaultCISvcImage(t *testing.T) {
+	for _, tc := range []struct{ stored, want string }{
+		{"ghcr.io/git2-project/ci-svc:sha-95e6ae8", git2ctl.DefaultCISvcImage},
+		{"registry.example.com/ci-svc:mine", "registry.example.com/ci-svc:mine"},
+	} {
+		in, _, _ := installed(t)
+		path := filepath.Join(in.Dir, git2ctl.ConfigFile)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = []byte(strings.Replace(string(raw), "ci_svc_image: "+git2ctl.DefaultCISvcImage, "ci_svc_image: "+tc.stored, 1))
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if c, _ := git2ctl.LoadConfig(in.Dir); c.Source.CISvcImage != tc.stored {
+			t.Fatalf("setup: ci_svc_image = %q, want %q", c.Source.CISvcImage, tc.stored)
+		}
+		if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if c, _ := git2ctl.LoadConfig(in.Dir); c.Source.CISvcImage != tc.want {
+			t.Errorf("stored %s: after upgrade %q, want %q", tc.stored, c.Source.CISvcImage, tc.want)
+		}
+	}
+}
+
 // Moving to a source builds ci-svc; moving to an image stops building it.
 func TestUpgradeMovesCISvcBetweenSourceAndImage(t *testing.T) {
 	in, _, _ := installed(t)
