@@ -3,7 +3,9 @@
 # compose_smoke.sh — bring up compose/compose.yaml in a throwaway project and
 # check every promise the Compose stack makes (docs/design/compose.md):
 #
-#   1. It refuses to start without its secrets.
+#   1. It refuses to start without its secrets. Rendered only: ci-svc's
+#      runner port binds 127.0.0.1 without TLS and 0.0.0.0, with the
+#      certificate, only with compose.tls.yaml.
 #   2. `up` starts PostgreSQL, Redis, git2 and the gateway; migrations run
 #      first, once.
 #   3. Sign-in works end to end through the gateway: register, log in, call
@@ -25,11 +27,13 @@
 #  10. With --with-tls (compose.tls.yaml, a throwaway self-signed
 #      certificate): HTTPS with HSTS, TLS 1.1 refused, plain HTTP 308 to
 #      GIT2_EXTERNAL_URL with path and query; with --with-git-svc, git
-#      lists the repository over HTTPS.
+#      lists the repository over HTTPS; with --with-ci, the runner port
+#      answers TLS (ALPN h2) with the instance certificate.
 #  11. With --with-ci (needs --with-git-svc): ci-svc refuses to start
 #      without GIT2_CI_SECRETS_KEY, gets healthy with it (so migrations 003,
 #      006 and 007 are applied), publishes only the runner port 9091 on
-#      127.0.0.1, is hardened, and receives check 9's push from git-svc.
+#      127.0.0.1, is hardened, receives check 9's push from git-svc, and
+#      can write its artifact volume (ci-bucket, owned by uid 65532).
 #
 # Usage: tests/smoke/compose_smoke.sh [--with-git-svc] [--with-ci] [--with-tls] [--keep]
 # Env:   GIT2_SRC, CODEPLANE_SRC, RUNNER_SRC (default: sibling checkouts), SMOKE_PORT.
@@ -138,6 +142,19 @@ for secret in POSTGRES_PASSWORD JWT_SECRET; do
 done
 compose --env-file "$ENV_FILE" config -q || fail "compose rejects the complete env file"
 ok "config refuses empty POSTGRES_PASSWORD and JWT_SECRET"
+# Rendered only, nothing starts: the runner port binds 0.0.0.0 by default
+# only with compose.tls.yaml, which also gives ci-svc the certificate.
+grep -v '^GIT2_RUNNER_BIND=' "$ENV_FILE" >"$TMP/env.render"
+printf 'GIT2_TLS_DIR=%s\nGIT2_EXTERNAL_URL=https://127.0.0.1\n' "$TMP" >>"$TMP/env.render"
+runner_bind() {
+	compose --env-file "$TMP/env.render" --profile git-svc --profile ci "$@" config --format json |
+		python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["ci-svc"]; print(" ".join(p.get("host_ip","") for p in s["ports"]), bool(s.get("environment",{}).get("GIT2_CISVC_RUNNER_TLS_CERT")))'
+}
+got="$(runner_bind -f "$COMPOSE_DIR/compose.yaml")" || fail "render compose.yaml with --profile ci"
+[ "$got" = "127.0.0.1 False" ] || fail "without TLS the runner port renders as [$got], want 127.0.0.1 and no certificate"
+got="$(runner_bind -f "$COMPOSE_DIR/compose.yaml" -f "$COMPOSE_DIR/compose.tls.yaml")" || fail "render compose.tls.yaml with --profile ci"
+[ "$got" = "0.0.0.0 True" ] || fail "with TLS the runner port renders as [$got], want only 0.0.0.0 with the certificate"
+ok "runner port: 127.0.0.1 in plain text, 0.0.0.0 only with TLS"
 
 echo "== 2. up"
 dc up -d --build --quiet-pull >"$TMP/up.log" 2>&1 || fail "docker compose up: $(tail -20 "$TMP/up.log")"
@@ -232,7 +249,9 @@ if [ "$WITH_GIT_SVC" -eq 1 ]; then
 	src="${CODEPLANE_SRC:-$ROOT/../git2-codeplane}"
 	[ -d "$src/proto" ] || fail "--with-git-svc needs CODEPLANE_SRC to be a local checkout with proto/"
 	# Owned by the smoke user, so check 9 can push to it as that user.
-	out="$(docker run --rm --network "${PROJECT}_default" -v "$src/proto:/proto:ro" \
+	# MSYS_NO_PATHCONV: Git Bash on Windows would rewrite /proto into a
+	# Windows path; other shells ignore the variable.
+	out="$(MSYS_NO_PATHCONV=1 docker run --rm --network "${PROJECT}_default" -v "$src/proto:/proto:ro" \
 		fullstorydev/grpcurl:v1.9.3 -plaintext -import-path /proto -proto git/v1/repository.proto \
 		-d "{\"owner_id\":\"$uid\",\"name\":\"smoke\"}" \
 		git-svc:9090 git.v1.RepositoryService/CreateRepository 2>&1)" || fail "CreateRepository: $out"
@@ -299,13 +318,25 @@ if [ "$WITH_CI" -eq 1 ]; then
 		sleep 1
 	done
 	[ "$got" -ge 1 ] 2>/dev/null || fail "ci-svc never received the push (inbox: [$got]); git_svc.outbox: $(psql 'SELECT event_type, published_at FROM git_svc.outbox')"
-	ok "ci-svc refuses without its key, is healthy with it, publishes only 9091 on 127.0.0.1, and got the push from git-svc"
+	# ci-svc runs with the artifact bucket on its volume, and that volume
+	# belongs to its uid. Healthy alone proves nothing here: ci-svc opens the
+	# bucket only once git2's migration 013 (git2#80) has made ci_svc.artifacts.
+	mounts="$(docker inspect -f '{{range .Mounts}}{{.Name}}@{{.Destination}} {{end}}' "$cid")"
+	case " $mounts" in *" ${PROJECT}_ci-bucket@/var/lib/git2/bucket "*) ;; *) fail "ci-svc does not mount ci-bucket at /var/lib/git2/bucket: [$mounts]" ;; esac
+	docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$cid" | grep -qx 'GIT2_CISVC_BUCKET_URL=file:///var/lib/git2/bucket' \
+		|| fail "ci-svc has no GIT2_CISVC_BUCKET_URL=file:///var/lib/git2/bucket"
+	[ "$(docker inspect -f '{{.State.ExitCode}}' "$(dc ps -a -q ci-bucket-init)")" = 0 ] || fail "ci-bucket-init did not exit 0: $(dc logs ci-bucket-init)"
+	out="$(docker run --rm --user 65532:65532 -v "${PROJECT}_ci-bucket:/bucket" alpine:3.22 \
+		sh -c 'touch /bucket/.smoke && rm /bucket/.smoke && stat -c %u /bucket' 2>&1)" || fail "uid 65532 cannot write the ci-bucket volume: $out"
+	[ "$out" = 65532 ] || fail "ci-bucket is owned by [$out], want 65532"
+	ok "ci-svc refuses without its key, is healthy with it, publishes only 9091 on 127.0.0.1, got the push from git-svc, and owns its artifact volume"
 fi
 
 if [ "$WITH_TLS" -eq 1 ]; then
 	echo "== 10. TLS"
 	tls_port=$((PORT + 1))
 	redirect_port=$((PORT + 2))
+	runner_tls_port=$((PORT + 3))
 	external="https://127.0.0.1:$tls_port"
 	mkdir -p "$TMP/tls"
 	openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
@@ -320,12 +351,15 @@ if [ "$WITH_TLS" -eq 1 ]; then
 		echo "GIT2_HTTPS_PORT=$tls_port"
 		echo "GIT2_HTTP_PORT=$redirect_port"
 		echo "GIT2_BIND=127.0.0.1"
+		echo "GIT2_RUNNER_BIND=127.0.0.1"
 	} >>"$TMP/env.tls"
 	dct() {
 		compose --env-file "$TMP/env.tls" ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \
 			-f "$COMPOSE_DIR/compose.yaml" -f "$COMPOSE_DIR/compose.tls.yaml" "$@"
 	}
-	dct up -d gateway >"$TMP/tls-up.log" 2>&1 || fail "up with compose.tls.yaml: $(tail -20 "$TMP/tls-up.log")"
+	tls_services=(gateway)
+	[ "$WITH_CI" -eq 1 ] && tls_services+=(ci-svc)
+	dct up -d "${tls_services[@]}" >"$TMP/tls-up.log" 2>&1 || fail "up with compose.tls.yaml: $(tail -20 "$TMP/tls-up.log")"
 	tcurl() { curl -sS --cacert "$TMP/tls/fullchain.pem" "$@"; }
 	for _ in $(seq 1 60); do
 		[ "$(tcurl -o /dev/null -w '%{http_code}' "$external/api/auth/me" 2>/dev/null || true)" = 401 ] && break
@@ -345,6 +379,22 @@ if [ "$WITH_TLS" -eq 1 ]; then
 	fi
 	git_note=""
 	[ "$WITH_GIT_SVC" -eq 1 ] && git_note="; git lists the repository over HTTPS"
+	if [ "$WITH_CI" -eq 1 ]; then
+		# The runner port answers TLS with the instance certificate, so a
+		# runner registering with -url https://<host>:9091 can verify it.
+		runner_ok=0
+		for _ in $(seq 1 60); do
+			if openssl s_client -connect "127.0.0.1:$runner_tls_port" -servername localhost \
+				-CAfile "$TMP/tls/fullchain.pem" -verify_return_error -alpn h2 </dev/null >"$TMP/runner-tls.log" 2>&1; then
+				runner_ok=1
+				break
+			fi
+			sleep 1
+		done
+		[ "$runner_ok" -eq 1 ] || fail "the runner port does not answer TLS with the instance certificate: $(tail -5 "$TMP/runner-tls.log")"
+		grep -q 'ALPN protocol: h2' "$TMP/runner-tls.log" || fail "the runner port does not offer HTTP/2 over TLS: $(grep -i alpn "$TMP/runner-tls.log")"
+		git_note="$git_note; the runner port serves TLS with the instance certificate"
+	fi
 	ok "HTTPS with HSTS; TLS 1.1 refused; plain HTTP 308 to $external$git_note"
 fi
 

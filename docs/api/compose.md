@@ -18,7 +18,7 @@ Add `--profile git-svc` to also start git-svc (its Smart HTTP health check needs
 GIT2_SRC='https://github.com/git2-project/git2.git#feat/my-branch' docker compose up -d --build
 ```
 
-`docker compose down` stops everything and keeps the data. `docker compose down -v` also deletes the database and the repositories.
+`docker compose down` stops everything and keeps the data. `docker compose down -v` also deletes the database, the repositories and the CI artifacts.
 
 ## Services
 
@@ -30,7 +30,8 @@ GIT2_SRC='https://github.com/git2-project/git2.git#feat/my-branch' docker compos
 | `git2` | `ghcr.io/git2-project/git2` | 8080 (HTTP) | Compose network only | none |
 | `gateway` | `ghcr.io/git2-project/git2-gateway` | 8000 (HTTP) | host `127.0.0.1:${GIT2_HTTP_PORT:-8080}`, the only published port | none (Dash and Admin are in the image) |
 | `git-svc` (profile `git-svc`) | `ghcr.io/git2-project/git-svc` | 9090 (gRPC), 9080 (Smart HTTP) | Compose network only | volume `repositories` at `/var/lib/git2` |
-| `ci-svc` (profile `ci`) | `ghcr.io/git2-project/ci-svc` | 9090 (gRPC), 9091 (runner gRPC) | 9090: Compose network only. 9091: host `${GIT2_RUNNER_BIND:-127.0.0.1}:${GIT2_RUNNER_PORT:-9091}`, not behind the gateway (A-09) | none (stateless; its data is the `ci_svc` schema) |
+| `ci-svc` (profile `ci`) | `ghcr.io/git2-project/ci-svc` (pulled; `compose.ci-build.yaml` builds it) | 9090 (gRPC), 9091 (runner gRPC) | 9090: Compose network only. 9091: host `${GIT2_RUNNER_BIND:-127.0.0.1}:${GIT2_RUNNER_PORT:-9091}`, not behind the gateway (A-09) | volume `ci-bucket` at `/var/lib/git2/bucket` for job artifacts; the rest is the `ci_svc` schema |
+| `ci-bucket-init` (profile `ci`) | `alpine:3.22` | none | no network | one-shot: hands `ci-bucket` to uid 65532 before ci-svc starts |
 
 Start order: `postgres` and `redis` healthy → `migrate` exits 0 → `git2` and `git-svc` start → `gateway` starts. Until git2 answers, the gateway returns 503 on `/api`. If a migration fails, no service starts; `docker compose logs migrate` shows which file.
 
@@ -50,10 +51,12 @@ Inside the network, services reach each other by service name: `postgres:5432`, 
 | `GIT2_SUBNET` | `172.31.250.0/24` | Subnet of the Compose network. git2 core believes `X-Real-IP` only from it (`TRUSTED_PROXY_CIDRS`). Change it if it clashes with a host network. |
 | `GIT2_SRC` | `../../git2` | git2 source: a path relative to `compose/` or a Git URL with `#ref`. |
 | `CODEPLANE_SRC` | `../../git2-codeplane` | git2-codeplane source, same rules. |
-| `RUNNER_SRC` | `../../git2-runner` | git2-runner source for the ci-svc image, same rules. |
+| `GIT2_CISVC_BUCKET_URL` | `file:///var/lib/git2/bucket` | Where ci-svc keeps job artifacts (git2-runner `config.md`): the `ci-bucket` volume by default, or `s3://…` with credentials added by an override. |
+| `GIT2_CISVC_IMAGE` | `ghcr.io/git2-project/ci-svc:sha-95e6ae8` | ci-svc image, from git2-runner's image pipeline (git2-runner#60). Pinned by commit until git2-runner tags releases. |
+| `RUNNER_SRC` | `../../git2-runner` | git2-runner source for ci-svc, same rules. Only with `compose.ci-build.yaml`. |
 | `GIT2_CI_SECRETS_KEY` | empty | With `--profile ci`: 32 random bytes in base64 (`openssl rand -base64 32`). Encrypts every CI secret. Keep it with the backup: without it every stored CI secret is unreadable, and ci-svc refuses to start with another one. Not checked by Compose (see [CI](#ci)); ci-svc exits when it is empty. |
 | `GIT2_GITSVC_EVENT_SINKS` | empty | git-svc's event subscribers. With `--profile ci`: `ci-svc:9090=git.v1.RepositoryPushed`, so a push starts its pipeline. Empty: pushes wait in `git_svc.outbox`. |
-| `GIT2_RUNNER_BIND` | `127.0.0.1` | Host address of ci-svc's runner port. |
+| `GIT2_RUNNER_BIND` | `127.0.0.1`; `0.0.0.0` with `compose.tls.yaml` | Host address of ci-svc's runner port. |
 | `GIT2_RUNNER_PORT` | `9091` | Host port of ci-svc's runner port. |
 | `GIT2_TAG` | `dev` | Tag for the image names. |
 | `GIT2_ENVIRONMENT` | `prod` | git2's `ENVIRONMENT`. |
@@ -71,18 +74,25 @@ docker compose -f compose.yaml -f compose.tls.yaml up -d
 - The certificate files are read at start. Restart the gateway after a renewal: `docker compose -f compose.yaml -f compose.tls.yaml restart gateway`.
 - certbot's `live/` directory holds symlinks into `archive/`, which a bind mount does not follow. Copy `fullchain.pem` and `privkey.pem` to `GIT2_TLS_DIR` on each renewal.
 - `git2ctl install` (WBS-13.2) will write these settings; this file is what it uses.
+- **Runner port.** With `--profile ci` the same file puts TLS on ci-svc's runner port 9091 (`GIT2_CISVC_RUNNER_TLS_CERT`/`_KEY`, the same two files, read by uid 65532) and binds it to `${GIT2_RUNNER_BIND:-0.0.0.0}`, so runners on other hosts can register with `-url https://<host>:9091`. They check the certificate against their system CAs. Restart ci-svc after a renewal too.
 
 ## CI
 
 ```sh
-docker compose --profile git-svc --profile ci up -d --build
+docker compose --profile git-svc --profile ci up -d
+# or build ci-svc from RUNNER_SRC instead of pulling it:
+docker compose -f compose.yaml -f compose.ci-build.yaml --profile git-svc --profile ci up -d --build
 ```
 
-with `GIT2_CI_SECRETS_KEY` and `GIT2_GITSVC_EVENT_SINKS=ci-svc:9090=git.v1.RepositoryPushed` in `.env`. `git2ctl install --with-ci` writes both.
+with `GIT2_CI_SECRETS_KEY` and `GIT2_GITSVC_EVENT_SINKS=ci-svc:9090=git.v1.RepositoryPushed` in `.env`. `git2ctl install` writes both (CI is on by default there).
 
-- **Opt-in** until git2's `007_ci_runner_health.sql` (git2#53) is on `dev/main`: ci-svc refuses to start without migrations 003, 006 and 007. For the same reason `GIT2_CI_SECRETS_KEY` is not `${VAR:?}`: Compose checks required variables of every service, also those of a profile that is off, so `:?` would stop instances without CI.
-- **Health:** the image adds `grpc_health_probe` (git2-runner's own image has none, it has no shell). `docker compose ps ci-svc` shows `healthy` once ci-svc serves.
-- **Runners** are installed on build hosts ([git2-runner runners.md](https://github.com/git2-project/git2-runner/blob/main/docs/api/runners.md#installing-a-runner)) and dial the runner port. Loopback by default, for a runner on this host. The port is plain gRPC and runners send their token on it: set `GIT2_RUNNER_BIND` to another address only on a private network to the build hosts. TLS for this port is not wired yet.
+- **A Compose profile**, because ci-svc refuses to start without git2's migrations 003, 006 and 007, and needs git-svc. For the same reason `GIT2_CI_SECRETS_KEY` is not `${VAR:?}`: Compose checks required variables of every service, also those of a profile that is off, so `:?` would stop instances without CI.
+- **Image:** git2-runner's published `ghcr.io/git2-project/ci-svc`, pinned by commit (`GIT2_CISVC_IMAGE`). `compose.ci-build.yaml` builds it here from `RUNNER_SRC` with `images/ci-svc` instead, for work on git2-runner. The package must be public, or the host logged in to `ghcr.io`, for the pull.
+- **Health:** `ci-svc health` (git2-runner#59) asks the standard gRPC health service on 9090 and exits 0 only for `SERVING`. It works with both images. `docker compose ps ci-svc` shows `healthy` once ci-svc serves.
+- **Runners** are installed on build hosts ([git2-runner runners.md](https://github.com/git2-project/git2-runner/blob/main/docs/api/runners.md#installing-a-runner)) and dial the runner port. Without TLS it stays on loopback, for a runner on this host: it is plain gRPC and runners send their token on it, so set `GIT2_RUNNER_BIND` to another address only on a private network. For other hosts use `compose.tls.yaml` ([TLS](#tls)). The first runner token: `docker compose exec ci-svc /usr/local/bin/ci-svc registration-token -description build-01` (one-time, valid 1 h).
+- **Turning CI on later** delivers every push still pending in `git_svc.outbox`, and each with a `.git2-ci.yml` starts a pipeline. `git2ctl upgrade` counts them and warns.
+- **Artifacts** go to the `ci-bucket` volume (`GIT2_CISVC_BUCKET_URL=file:///var/lib/git2/bucket`), under `ci/`. A new volume belongs to root, so the one-shot `ci-bucket-init` (root with only `CHOWN`, no network) hands its top directory to uid 65532 before ci-svc starts. They are not restore data: the rows are in the dump, and an artifact whose bytes are gone answers `NOT_FOUND` (git2-runner ADR 0011). Once backup-svc has its bucket (#31), ci-svc can share it under `ci/`, with S3 credentials limited to `ci/*`. Artifacts need git2's migration 013 (git2#80); without it ci-svc runs with artifacts off.
+- **Not yet:** Helm (#33).
 - **Backup:** the `ci_svc` schema is in the database dump. The key must be in the snapshot's `secrets/` (A-05); `git2ctl` keeps it in `git2.yaml`.
 - Full settings: [git2-runner docs/api/config.md](https://github.com/git2-project/git2-runner/blob/main/docs/api/config.md).
 
@@ -117,4 +127,4 @@ Deploy adds `images/<name>/Dockerfile`, the Compose service, and later the Helm 
 
 ## Checking it
 
-`tests/smoke/compose_smoke.sh` (or `make tests`) brings the stack up in a throwaway project and checks everything on this page: missing secrets are refused, migrations run once, sign-in works end to end through the gateway, only the gateway has a host port, every git2 container is non-root and read-only, data survives `down` + `up`, the gateway serves both web apps and refuses an API call without a token before git2 core sees it, and git2 core sees the client's IP, not the gateway's or a spoofed one. `--with-git-svc` also creates a repository over gRPC and waits for 9080 to be healthy. `--with-ci` (with `--with-git-svc`) checks that ci-svc refuses to start without its key, gets healthy with it, publishes only 9091 on loopback, and receives a push from git-svc.
+`tests/smoke/compose_smoke.sh` (or `make tests`) brings the stack up in a throwaway project and checks everything on this page: missing secrets are refused, migrations run once, sign-in works end to end through the gateway, only the gateway has a host port, every git2 container is non-root and read-only, data survives `down` + `up`, the gateway serves both web apps and refuses an API call without a token before git2 core sees it, and git2 core sees the client's IP, not the gateway's or a spoofed one. `--with-git-svc` also creates a repository over gRPC and waits for 9080 to be healthy. `--with-ci` (with `--with-git-svc`) checks that ci-svc refuses to start without its key, gets healthy with it, publishes only 9091 on loopback, and receives a push from git-svc; with `--with-tls` too, that 9091 answers TLS with HTTP/2 and the instance certificate.

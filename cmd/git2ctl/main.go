@@ -70,12 +70,17 @@ func install(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	fs.StringVar(&o.TLSDir, "tls-dir", "", "directory with fullchain.pem and privkey.pem (required for https)")
 	fs.IntVar(&o.HTTPPort, "http-port", 0, "with https: the plain-HTTP port that redirects (default 80)")
 	fs.BoolVar(&o.WithGitSvc, "with-git-svc", true, "run git-svc, the Git engine (Git over HTTPS); false for an instance without Git")
-	fs.BoolVar(&o.WithCI, "with-ci", false, "run ci-svc, the CI service (needs --with-git-svc); runners are installed on build hosts")
+	withCI := fs.Bool("with-ci", true, "run ci-svc, the CI service (needs --with-git-svc; off by itself without it); runners are installed on build hosts")
 	fs.StringVar(&o.Git2Src, "git2-src", "", "git2 source to build from (default "+git2ctl.DefaultGit2Src+")")
 	fs.StringVar(&o.CodeplaneSrc, "codeplane-src", "", "git2-codeplane source to build from (default "+git2ctl.DefaultCodeplaneSrc+")")
-	fs.StringVar(&o.RunnerSrc, "runner-src", "", "git2-runner source to build ci-svc from (default "+git2ctl.DefaultRunnerSrc+")")
+	fs.StringVar(&o.CISvcImage, "ci-image", "", "ci-svc image to pull (default "+git2ctl.DefaultCISvcImage+")")
+	fs.StringVar(&o.RunnerSrc, "runner-src", "", "build ci-svc from this git2-runner source instead of pulling --ci-image")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	// Unset: NewConfig runs CI whenever git-svc runs.
+	if flagSet(fs, "with-ci") {
+		o.WithCI = withCI
 	}
 	if o.ExternalURL == "" {
 		fs.Usage()
@@ -105,7 +110,8 @@ func upgrade(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	timeout := fs.Duration("timeout", git2ctl.DefaultReadyTimeout, "how long to wait for git2 to answer")
 	fs.StringVar(&o.Git2Src, "git2-src", "", "move git2 to this source (default: keep the one in git2.yaml)")
 	fs.StringVar(&o.CodeplaneSrc, "codeplane-src", "", "move git2-codeplane to this source, e.g. a newer tag (default: keep)")
-	fs.StringVar(&o.RunnerSrc, "runner-src", "", "move git2-runner to this source (default: keep)")
+	fs.StringVar(&o.RunnerSrc, "runner-src", "", "build ci-svc from this git2-runner source from now on")
+	fs.StringVar(&o.CISvcImage, "ci-image", "", "pull this ci-svc image from now on, and stop building it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -118,4 +124,11 @@ func upgrade(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		ReadyTimeout: *timeout, PollEvery: 2 * time.Second,
 	}
 	return in.Upgrade(ctx, o)
+}
+
+// flagSet reports whether the flag was given on the command line.
+func flagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
 }

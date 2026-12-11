@@ -18,5 +18,8 @@ LABEL org.opencontainers.image.source="https://github.com/git2-project/git2" \
       org.opencontainers.image.description="git2 database migrations"
 COPY --from=src migrations/ /git2/migrations/
 COPY --from=src helpers/dev/migrate.sh helpers/dev/env.sh /git2/helpers/dev/
+# A Windows checkout with core.autocrlf=true gives the scripts CRLF endings,
+# and "#!/usr/bin/env bash\r" then fails. Strip them; LF files are unchanged.
+RUN sed -i 's/\r$//' /git2/helpers/dev/migrate.sh /git2/helpers/dev/env.sh
 USER postgres
 ENTRYPOINT ["/git2/helpers/dev/migrate.sh"]
