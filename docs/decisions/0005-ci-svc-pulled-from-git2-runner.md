@@ -36,4 +36,5 @@ git2 core, git-svc, migrate and the gateway keep 0001.
 - The package must be public on GHCR, or the host logged in. Until an org owner flips it, a default install with CI fails to pull.
 - The pin moves by hand (here and in `DefaultCISvcImage`) when git2-runner tags a release.
 - `images/ci-svc` and git2-runner's `app/Dockerfile` can drift. Only the opt-in build uses ours; the smoke test runs the pulled image.
-- Open: pin by digest (`:sha-95e6ae8@sha256:…`) once the package is public, so a re-pushed tag cannot change what an install runs.
+- 11 Dec: the package is public and the pin is git2-runner's first release, `0.5.0` (built from 78c4460, the same ci-svc code as `sha-95e6ae8`). `git2ctl upgrade` moves instances on the old default.
+- Open: pin by digest (`:0.5.0@sha256:…`), so a re-pushed tag cannot change what an install runs.

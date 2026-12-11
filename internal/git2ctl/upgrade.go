@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -78,6 +79,10 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	// this runner source chose to build from main.
 	if c.Source.Runner == legacyDefaultRunnerSrc && c.Source.CISvcImage == "" {
 		c.Source.Runner = ""
+	}
+	// After the check above, which reads an empty image as "before #35".
+	if slices.Contains(previousDefaultCISvcImages, c.Source.CISvcImage) {
+		c.Source.CISvcImage = ""
 	}
 	c.Source = Source{Git2: or(o.Git2Src, c.Source.Git2), Codeplane: or(o.CodeplaneSrc, c.Source.Codeplane),
 		Runner: or(o.RunnerSrc, c.Source.Runner), CISvcImage: or(o.CISvcImage, or(c.Source.CISvcImage, DefaultCISvcImage))}

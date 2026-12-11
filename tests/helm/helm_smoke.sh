@@ -32,7 +32,7 @@ IMAGES=(
 	ghcr.io/git2-project/git2-gateway:dev
 	ghcr.io/git2-project/git2-migrate:dev
 	ghcr.io/git2-project/git-svc:dev
-	ghcr.io/git2-project/ci-svc:sha-95e6ae8
+	ghcr.io/git2-project/ci-svc:0.5.0
 )
 TMP="$(mktemp -d)"
 

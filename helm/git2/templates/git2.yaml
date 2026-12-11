@@ -58,6 +58,10 @@ spec:
             - {name: POSTGRES_MAX_CONNS, value: {{ .Values.git2.dbPool | quote }}}
             - {name: REDIS_ADDR, value: {{ include "git2.redisAddr" . | quote }}}
             - {name: GIT_SVC_GRPC_ADDR, value: {{ include "git2.gitSvcGRPC" . | quote }}}
+            {{- if .Values.ci.enabled }}
+            # Dash's pipeline pages (git2#83); unset, they say pipelines are unavailable.
+            - {name: CI_SVC_GRPC_ADDR, value: {{ include "git2.ciSvcGRPC" . | quote }}}
+            {{- end }}
             - {name: TRUSTED_PROXY_CIDRS, value: {{ .Values.podCIDR | quote }}}
             - {name: GIT2_EXTERNAL_URL, value: {{ required "externalURL is required: the address users type, http(s)://<host>[:port]" .Values.externalURL | quote }}}
           ports:

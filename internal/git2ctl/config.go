@@ -32,10 +32,15 @@ const (
 	DefaultCodeplaneSrc = "https://github.com/git2-project/git2-codeplane.git#v0.4.0"
 )
 
-// DefaultCISvcImage is git2-runner's published ci-svc (git2-runner#60), the
-// first build of main with `ci-svc health` and artifacts. git2-runner has no
-// release tag yet, so it is pinned by commit rather than to the moving :main.
-const DefaultCISvcImage = "ghcr.io/git2-project/ci-svc:sha-95e6ae8"
+// DefaultCISvcImage is git2-runner's published ci-svc (git2-runner#60), at
+// its first release tag. 0.5.0 is built from 78c4460, whose code is that of
+// sha-95e6ae8 (only docs changed in between).
+const DefaultCISvcImage = "ghcr.io/git2-project/ci-svc:0.5.0"
+
+// previousDefaultCISvcImages are images git2ctl once wrote into git2.yaml as
+// the default. They meant "the default", so Upgrade moves them to
+// DefaultCISvcImage; any other image was the operator's choice and stays.
+var previousDefaultCISvcImages = []string{"ghcr.io/git2-project/ci-svc:sha-95e6ae8"}
 
 // legacyDefaultRunnerSrc is what git2ctl before #35 wrote into every
 // git2.yaml as source.runner. It meant "where ci-svc comes from", not "build

@@ -16,6 +16,7 @@ backups/
 
 - The bucket is a `git2.yaml` target ([git2ctl.md](git2ctl.md#git2yaml)): an S3-compatible bucket (AWS S3, R2, MinIO ...) or a directory on the server. A directory holds exactly this layout, so a restore reads it in place. With a `prefix`, `backups/` sits under it.
 - The key in `secrets.backup` is backup-svc's alone, limited to `<prefix>backups/*`, never shared with another lane. A snapshot is encrypted to a public key and carries no signature, so anyone who can write here could plant one that `Verify` accepts. **Open:** decide how a restore checks who wrote a snapshot before `git2ctl restore` reads from the bucket.
+- ci-svc can share the bucket: see [ci-svc in the same bucket](#ci-svc-in-the-same-bucket).
 - The directory name starts with the UTC time, so a plain listing is in time order.
 - `snapshot.json` and `latest` are written only after the archive upload has finished. A snapshot without `snapshot.json` is incomplete and is never restored.
 
@@ -33,6 +34,19 @@ backups/
 ```
 
 `git2ctl restore` checks `sha256` before decrypting, so a damaged upload fails early with a clear message.
+
+### ci-svc in the same bucket
+
+ci-svc keeps job artifacts under `ci/` (git2-runner `config.md`, `GIT2_CISVC_BUCKET_URL`). On an S3 target, three things are the operator's, since git2ctl and the chart create no bucket:
+
+- **The same prefix.** With `backup.target.prefix`, give ci-svc that prefix too, so `ci/` sits next to `backups/`: `GIT2_CISVC_BUCKET_URL=s3://<bucket>?prefix=<prefix>&region=<region>&endpoint=<url>&use_path_style=true`. gocloud reads `prefix` for any driver and ci-svc adds `ci/` after it, so objects land in `<prefix>ci/`.
+- **A lifecycle rule** that deletes `<prefix>ci/artifacts/` objects after 365 days. A restore can leave artifacts without their rows (below), and nothing else removes them. AWS, R2 and MinIO all take an expiration rule with a prefix filter ([S3 lifecycle examples](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-configuration-examples.html)):
+  ```json
+  {"Rules": [{"ID": "git2-ci-artifacts", "Status": "Enabled",
+              "Filter": {"Prefix": "<prefix>ci/artifacts/"}, "Expiration": {"Days": 365}}]}
+  ```
+  `aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration file://rule.json`. It replaces the bucket's whole lifecycle configuration, so merge it with any rule already there.
+- **Its own credentials**, never backup-svc's: `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on `arn:aws:s3:::<bucket>/<prefix>ci/*` only, and no `s3:ListBucket` (git2-runner#69). ci-svc's health check reads and writes `ci/.healthz`, which that covers. Then ci-svc cannot read or delete a snapshot. Where a key cannot be limited to a prefix (R2 API tokens are scoped to whole buckets), give ci-svc its own bucket instead.
 
 ## Inside the archive
 
@@ -65,7 +79,7 @@ A snapshot is accepted only when (`Verify`): `snapshot.json` exists and its `for
 Not in the archive:
 - Redis. It holds nothing durable.
 - `ci/cache/` and the rest of the bucket. Restore keeps using the same bucket, or a bucket migration copies it.
-  - `ci/artifacts/` too (git2#80, `013_ci_artifacts.sql`). Their rows in `ci_svc.artifacts` are in the dump, the bytes are not, so rows and objects can part ways: an artifact written after the snapshot comes back as an object without a row, removed by the bucket's 365-day lifecycle rule on `ci/artifacts/` (git2-runner ADR 0011); a restore onto an empty or different bucket leaves rows without objects, and ci-svc answers `NOT_FOUND` for them. To keep artifacts across a move, copy `ci/artifacts/` with the rest of the bucket.
+  - `ci/artifacts/` too (git2#80, `013_ci_artifacts.sql`). Their rows in `ci_svc.artifacts` are in the dump, the bytes are not, so rows and objects can part ways: an artifact written after the snapshot comes back as an object without a row, removed by the bucket's 365-day lifecycle rule on `ci/artifacts/` if it has one ([below](#ci-svc-in-the-same-bucket), git2-runner ADR 0011); a restore onto an empty or different bucket leaves rows without objects, and ci-svc answers `NOT_FOUND` for them. To keep artifacts across a move, copy `ci/artifacts/` with the rest of the bucket.
 - git-svc's `tmp/`, `home/` and `trash/` (git2-codeplane's version note of 26 Oct).
 
 ## Order and consistency

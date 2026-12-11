@@ -21,6 +21,7 @@ Notes live in `<year>/<month>/<day>_<month>.md`.
 
 | Date | What changed | Affects | Tag |
 |---|---|---|---|
+| [11 Dec](2026/12/11_12.md) | CI follow-ups (#47): Helm gives git2 core `CI_SVC_GRPC_ADDR`; an empty `ci.runner.cidrs` stops the render; ci-svc pinned to `0.5.0` everywhere, and `git2ctl upgrade` moves the old pin; ci-svc in the backup bucket: same prefix, lifecycle rule on `ci/artifacts/`, its own key. | CI, Dash | 🟢 New |
 | [9 Dec](2026/12/09_12.md) | Backup targets in `git2.yaml`: an S3-compatible bucket or a directory, the S3 key in `secrets.backup`, the age recipient and a UTC cron schedule (02:00 when the key is missing). `git2ctl upgrade` checks them. Console: `display_name` never carries an endpoint or a key. | Console, CI | 🟢 New |
 | [7 Dec](2026/12/07_12.md) | Helm chart `helm/git2/` (#33): one workload per service, the gateway as the only way in (its own LoadBalancer with TLS by default, Ingress optional), git-svc at one replica, a migrate Job per revision, NetworkPolicy between services. Every service image must run read-only, non-root, with a fixed uid, as in Compose. | All | 🟢 New |
 | [6 Dec](2026/12/06_12.md) | ci-svc is pulled from git2-runner's image (`GIT2_CISVC_IMAGE`, pinned `sha-95e6ae8`); `compose.ci-build.yaml` builds it instead. Health check `ci-svc health`. TLS on the runner port 9091 with `compose.tls.yaml`. `git2ctl install` runs CI by default and prints the runner-token command; `upgrade` warns before replaying the outbox. CI: make the image public. | CI | 🟠 Action |

@@ -28,6 +28,24 @@ func installed(t *testing.T) (*git2ctl.Installer, *fakeDocker, *git2ctl.Config) 
 	return in, d, c
 }
 
+// storeCISvcImage writes image into the installed git2.yaml as ci_svc_image,
+// through the config itself rather than by editing its text.
+func storeCISvcImage(t *testing.T, dir, image string) {
+	t.Helper()
+	c, err := git2ctl.LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Source.CISvcImage = image
+	raw, err := c.YAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, git2ctl.ConfigFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUpgradeKeepsSecretsAndMovesTheSource(t *testing.T) {
 	in, d, before := installed(t)
 	const tag = "https://github.com/git2-project/git2-codeplane.git#v0.3.0"
@@ -189,6 +207,24 @@ func TestUpgradeAddsAMissingCIKeyAndKeepsTheOtherSecrets(t *testing.T) {
 	}
 }
 
+// An instance on an image git2ctl once chose by default moves to today's
+// default; an image the operator chose stays.
+func TestUpgradeMovesAnOldDefaultCISvcImage(t *testing.T) {
+	for _, tc := range []struct{ stored, want string }{
+		{"ghcr.io/git2-project/ci-svc:sha-95e6ae8", git2ctl.DefaultCISvcImage},
+		{"registry.example.com/ci-svc:mine", "registry.example.com/ci-svc:mine"},
+	} {
+		in, _, _ := installed(t)
+		storeCISvcImage(t, in.Dir, tc.stored)
+		if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if c, _ := git2ctl.LoadConfig(in.Dir); c.Source.CISvcImage != tc.want {
+			t.Errorf("stored %s: after upgrade %q, want %q", tc.stored, c.Source.CISvcImage, tc.want)
+		}
+	}
+}
+
 // Moving to a source builds ci-svc; moving to an image stops building it.
 func TestUpgradeMovesCISvcBetweenSourceAndImage(t *testing.T) {
 	in, _, _ := installed(t)
@@ -293,23 +329,32 @@ func TestUpgradeMovesAPre35InstallToTheImage(t *testing.T) {
 }
 
 // A build from git2-runner main chosen after #35 is not the legacy default.
+// Also when git2.yaml still names the previous default image: moving that
+// image must not make the build from main look like a pre-#35 git2.yaml.
 func TestUpgradeKeepsADeliberateBuildFromMain(t *testing.T) {
 	const src = "https://github.com/git2-project/git2-runner.git#main"
-	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:" + strconv.Itoa(freePort(t)),
-		WithGitSvc: true, RunnerSrc: src})
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := okDocker()
-	d.ciHealth, d.ciContainer = "healthy", "0123abcd\n"
-	in, _ := installer(t, d, readyProbe)
-	if err := in.Install(context.Background(), c); err != nil {
-		t.Fatal(err)
-	}
-	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if after, _ := git2ctl.LoadConfig(in.Dir); after.Source.Runner != src {
-		t.Fatalf("runner = %q, want the chosen %s kept", after.Source.Runner, src)
+	for _, stored := range []string{git2ctl.DefaultCISvcImage, "ghcr.io/git2-project/ci-svc:sha-95e6ae8"} {
+		c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:" + strconv.Itoa(freePort(t)),
+			WithGitSvc: true, RunnerSrc: src})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := okDocker()
+		d.ciHealth, d.ciContainer = "healthy", "0123abcd\n"
+		in, _ := installer(t, d, readyProbe)
+		if err := in.Install(context.Background(), c); err != nil {
+			t.Fatal(err)
+		}
+		storeCISvcImage(t, in.Dir, stored)
+		if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		after, _ := git2ctl.LoadConfig(in.Dir)
+		if after.Source.Runner != src {
+			t.Fatalf("stored %s: runner = %q, want the chosen %s kept", stored, after.Source.Runner, src)
+		}
+		if after.Source.CISvcImage != git2ctl.DefaultCISvcImage {
+			t.Errorf("stored %s: ci_svc_image = %q, want %s", stored, after.Source.CISvcImage, git2ctl.DefaultCISvcImage)
+		}
 	}
 }

@@ -233,7 +233,7 @@ services:
   # RUNNER_SRC instead.
   ci-svc:
     profiles: [ci]
-    image: ${GIT2_CISVC_IMAGE:-ghcr.io/git2-project/ci-svc:sha-95e6ae8}
+    image: ${GIT2_CISVC_IMAGE:-ghcr.io/git2-project/ci-svc:0.5.0}
     <<: *hardening
     restart: unless-stopped
     environment:
