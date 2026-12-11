@@ -54,7 +54,7 @@ The gateway then sees the controller as the client (Known limits).
 | `expose` | `loadBalancer` | `loadBalancer`: the gateway's own Service, TLS at the gateway. `ingress`: see above. |
 | `gateway.tls.secretName` | empty | A `kubernetes.io/tls` Secret; required with an `https://` externalURL. |
 | `gateway.service.type`, `.externalTrafficPolicy`, `.nodePorts` | `LoadBalancer`, `Local` | `NodePort` where there is no load balancer. `Local` keeps the client's address. |
-| `images.<name>.repository`, `.tag` | `ghcr.io/git2-project/...:dev`, ci-svc `sha-95e6ae8` | The images, with the names Compose uses. |
+| `images.<name>.repository`, `.tag` | `ghcr.io/git2-project/...:dev`, ci-svc `0.5.0` | The images, with the names Compose uses. |
 | `secrets.*` | (required) | See Install. |
 | `postgresql.enabled` | `true` | A single-pod PostgreSQL 18. Off: set `postgresql.externalDSN`. |
 | `postgresql.maxConnections` | `200` | The render stops if the services' pools could need more (below). |
@@ -62,9 +62,9 @@ The gateway then sees the controller as the client (Known limits).
 | `podCIDR` | `10.244.0.0/16` | git2 core believes `X-Real-IP` from these addresses (B-02). kind 10.244.0.0/16, k3s and k3d 10.42.0.0/16. |
 | `git2.dbPool`, `gitSvc.dbPool`, `ci.dbPool` | `10` | Database connections per pod (`POSTGRES_MAX_CONNS`). |
 | `ci.enabled` | `true` | ci-svc. Off: git-svc keeps its events in the outbox. |
-| `ci.bucketURL` | `file:///var/lib/git2/bucket` | Artifacts. `file://` mounts a volume (kept on uninstall); `s3://` with credentials from `ci.extraEnvFrom`. |
+| `ci.bucketURL` | `file:///var/lib/git2/bucket` | Artifacts. `file://` mounts a volume (kept on uninstall); `s3://` with credentials from `ci.extraEnvFrom`; prefix, lifecycle rule and credentials in [snapshot-format.md](snapshot-format.md#ci-svc-in-the-same-bucket). git2 core gets `CI_SVC_GRPC_ADDR=<release>-ci-svc:9090` for Dash's pipeline pages. |
 | `ci.runner.service.type` | `ClusterIP` | The runner port for build hosts: `LoadBalancer` or `NodePort` to expose it, only with `ci.runner.tlsSecret`. |
-| `ci.runner.cidrs` | `[0.0.0.0/0]` | Who may reach 9091. Set the build hosts' addresses. |
+| `ci.runner.cidrs` | `[0.0.0.0/0]` | Who may reach 9091. Set the build hosts' addresses. An empty list stops the render: the rule would admit every source. |
 | `*.resources`, `*.storage`, `*.storageClass` | empty, sizes | Requests, limits and volumes. |
 
 Connection budget, checked at render time with the built-in database: `(git2.replicas + 1) × git2.dbPool + (gateway.replicas + 1) × 4 + gitSvc.dbPool + 5 + (ci.replicas + 1) × ci.dbPool` must fit `postgresql.maxConnections` (the `+ 1` is the extra pod during a rolling update, 4 the gateway's fixed pool, 5 the migrate Job and the wait checks). The defaults need 63 of 200.

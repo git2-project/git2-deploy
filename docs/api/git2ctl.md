@@ -39,7 +39,7 @@ If the stack does not become ready in `--timeout` (8 minutes by default; the clo
 | `--http-port` | `80` | With https: the plain-HTTP port, which only redirects. |
 | `--with-git-svc` | on | Run git-svc, the Git engine. Without it an instance has no Git at all (FR-27); `--with-git-svc=false` only for a stack without Git. |
 | `--with-ci` | on | Run ci-svc, and have git-svc deliver pushes to it. Needs git-svc: `--with-git-svc=false` alone turns it off, and only `--with-ci --with-git-svc=false` together is an error. Publishes the runner port 9091 (preflight checks it is free): on 127.0.0.1 over plain gRPC, or on every interface over TLS with an https URL. Runners go on build hosts. Without a runner ci-svc costs almost nothing. |
-| `--ci-image` | `ghcr.io/git2-project/ci-svc:sha-95e6ae8` | ci-svc image to pull, from git2-runner's image pipeline. |
+| `--ci-image` | `ghcr.io/git2-project/ci-svc:0.5.0` | ci-svc image to pull, from git2-runner's image pipeline. `upgrade` moves an instance on an earlier default (`sha-95e6ae8`) to this one; an image you chose stays. |
 | `--runner-src` | | Build ci-svc from this git2-runner source instead of pulling `--ci-image`. Not with `--ci-image`. |
 | `--dir` | `/opt/git2` | Install directory. |
 | `--project` | `git2` | Compose project name. |
@@ -90,7 +90,7 @@ with_ci: true
 source:
   git2: https://github.com/git2-project/git2.git#dev/main
   codeplane: https://github.com/git2-project/git2-codeplane.git#v0.4.0
-  ci_svc_image: ghcr.io/git2-project/ci-svc:sha-95e6ae8
+  ci_svc_image: ghcr.io/git2-project/ci-svc:0.5.0
   # runner: <git2-runner source>   # set: build ci-svc from it instead
 backup:                       # optional; without it there are no backups
   target:
@@ -118,7 +118,7 @@ secrets:
 - **`recipient`** is never echoed in the error. A private key (`AGE-SECRET-KEY-...`) pasted there is named as such.
 - **`schedule`** must be a five-field cron expression that can match some date. It has no time zone and no `@daily`, and is always UTC. Without the key, snapshots run at 02:00 UTC; `schedule: ""` turns them off.
 - **A `file` target** takes an absolute `path` and nothing else.
-- **An `s3` target** needs `bucket`, `region` and the key in `secrets.backup`. Its `endpoint` must be `https`; plain `http` is allowed only on `127.0.0.1` or `localhost`, and is then always path style.
+- **An `s3` target** needs `bucket`, `region` and the key in `secrets.backup`. ci-svc in the same bucket takes the same `prefix` and its own key: [snapshot-format.md](snapshot-format.md#ci-svc-in-the-same-bucket). Its `endpoint` must be `https`; plain `http` is allowed only on `127.0.0.1` or `localhost`, and is then always path style.
 
 The S3 key is read only from this file, never from the environment, `~/.aws` or an instance role, so the key in use is always the one written here. It prints as `[redacted]` in logs and errors. The schedule here is the default; once backup-svc stores it (#40), the Console changes it there.
 

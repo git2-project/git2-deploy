@@ -51,8 +51,8 @@ Inside the network, services reach each other by service name: `postgres:5432`, 
 | `GIT2_SUBNET` | `172.31.250.0/24` | Subnet of the Compose network. git2 core believes `X-Real-IP` only from it (`TRUSTED_PROXY_CIDRS`). Change it if it clashes with a host network. |
 | `GIT2_SRC` | `../../git2` | git2 source: a path relative to `compose/` or a Git URL with `#ref`. |
 | `CODEPLANE_SRC` | `../../git2-codeplane` | git2-codeplane source, same rules. |
-| `GIT2_CISVC_BUCKET_URL` | `file:///var/lib/git2/bucket` | Where ci-svc keeps job artifacts (git2-runner `config.md`): the `ci-bucket` volume by default, or `s3://…` with credentials added by an override. |
-| `GIT2_CISVC_IMAGE` | `ghcr.io/git2-project/ci-svc:sha-95e6ae8` | ci-svc image, from git2-runner's image pipeline (git2-runner#60). Pinned by commit until git2-runner tags releases. |
+| `GIT2_CISVC_BUCKET_URL` | `file:///var/lib/git2/bucket` | Where ci-svc keeps job artifacts (git2-runner `config.md`): the `ci-bucket` volume by default, or `s3://…` with credentials added by an override (prefix, lifecycle rule and credentials: [snapshot-format.md](snapshot-format.md#ci-svc-in-the-same-bucket)). |
+| `GIT2_CISVC_IMAGE` | `ghcr.io/git2-project/ci-svc:0.5.0` | ci-svc image, from git2-runner's image pipeline (git2-runner#60), at its release tag. |
 | `RUNNER_SRC` | `../../git2-runner` | git2-runner source for ci-svc, same rules. Only with `compose.ci-build.yaml`. |
 | `GIT2_CI_SECRETS_KEY` | empty | With `--profile ci`: 32 random bytes in base64 (`openssl rand -base64 32`). Encrypts every CI secret. Keep it with the backup: without it every stored CI secret is unreadable, and ci-svc refuses to start with another one. Not checked by Compose (see [CI](#ci)); ci-svc exits when it is empty. |
 | `GIT2_GITSVC_EVENT_SINKS` | empty | git-svc's event subscribers. With `--profile ci`: `ci-svc:9090=git.v1.RepositoryPushed`, so a push starts its pipeline. Empty: pushes wait in `git_svc.outbox`. |
