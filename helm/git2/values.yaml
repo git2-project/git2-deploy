@@ -1,0 +1,147 @@
+# git2 Helm chart. Reference: docs/api/helm.md. Why each choice:
+# docs/decisions/0006-helm-chart.md. The Compose file (compose/compose.yaml)
+# is the other install; both pass the services the same settings.
+# The release name must be at most 30 characters.
+
+# The address users type: https://<host>[:port]. http:// only on loopback
+# (NFR-04). dash-api builds clone URLs from it; redirects go to it.
+externalURL: ""
+
+# How users reach the gateway (ADR 0006):
+#   loadBalancer: the gateway's own Service, TLS at the gateway (HSTS, the
+#     HTTP redirect), real client addresses. The default.
+#   ingress: an Ingress to a ClusterIP Service; TLS at the controller. See
+#     docs/api/helm.md for what the controller must be set to.
+expose: loadBalancer
+
+images:
+  # Built in this repo from the source repos (ADR 0001) and pushed or loaded
+  # under these names; the image pipeline (WBS-13.4) will publish them.
+  git2: {repository: ghcr.io/git2-project/git2, tag: dev}
+  gateway: {repository: ghcr.io/git2-project/git2-gateway, tag: dev}
+  migrate: {repository: ghcr.io/git2-project/git2-migrate, tag: dev}
+  gitSvc: {repository: ghcr.io/git2-project/git-svc, tag: dev}
+  # Pulled from git2-runner's image pipeline (ADR 0005), pinned by commit.
+  ciSvc: {repository: ghcr.io/git2-project/ci-svc, tag: sha-95e6ae8}
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Secrets the services read. Give the values here, or name a Secret you
+# manage with the keys postgres-password, postgres-dsn, jwt-secret and
+# ci-secrets-key. The chart refuses to render without them.
+secrets:
+  existingSecret: ""
+  # Hex or another URL-safe value: it is put into the PostgreSQL DSN as is.
+  postgresPassword: ""
+  # At least 32 characters (git2 core and the gateway exit on a shorter one).
+  jwtSecret: ""
+  # 32 random bytes in base64 (openssl rand -base64 32). ci-svc encrypts
+  # every CI secret with it. Keep it in every backup.
+  ciSecretsKey: ""
+
+# PostgreSQL. enabled: a single-pod StatefulSet for kind, k3d and small
+# installs. Off: give externalDSN (stored in the chart's Secret).
+postgresql:
+  enabled: true
+  image: postgres:18-alpine
+  # The chart refuses to render when the services' pools could need more
+  # (replicas x dbPool, with one extra pod per rolling update).
+  maxConnections: 200
+  storage: 10Gi
+  storageClass: ""
+  externalDSN: ""
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+
+# Redis: sessions, rate limits, signals. Holds nothing durable, persistence
+# off (ADR 0002). Off: give externalAddr.
+redis:
+  enabled: true
+  image: redis:7.4-alpine
+  externalAddr: ""
+  resources: {}
+
+# The pod network: git2 core believes X-Real-IP only from these addresses
+# (B-02), and the NetworkPolicy lets only the gateway reach git2 core.
+# kind: 10.244.0.0/16. k3s and k3d: 10.42.0.0/16.
+podCIDR: 10.244.0.0/16
+
+gateway:
+  replicas: 1
+  resources: {}
+  # The gateway terminates TLS with expose=loadBalancer: a kubernetes.io/tls
+  # Secret. It is read at start; restart the gateway after a renewal.
+  tls:
+    secretName: ""
+  service:
+    # loadBalancer mode: LoadBalancer, or NodePort for clusters without one.
+    # ingress mode: always ClusterIP.
+    type: LoadBalancer
+    # Local keeps the client's address (no SNAT), so per-IP limits count
+    # users, not nodes.
+    externalTrafficPolicy: Local
+    httpsPort: 443
+    httpPort: 80
+    nodePorts: {https: null, http: null}
+    annotations: {}
+
+# expose=ingress only. TLS ends at the controller (tlsSecret).
+ingress:
+  className: ""
+  host: ""
+  tlsSecret: ""
+  annotations: {}
+
+git2:
+  replicas: 1
+  # Database connections per pod (POSTGRES_MAX_CONNS).
+  dbPool: 10
+  resources: {}
+
+# One replica per volume, never more: repositories live on one
+# ReadWriteOnce volume (assumptions.md).
+gitSvc:
+  dbPool: 10
+  storage: 20Gi
+  storageClass: ""
+  tmpSize: 2Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+
+migrate:
+  # Seconds the Job may take, waits for PostgreSQL included.
+  activeDeadlineSeconds: 600
+  # Seconds a service waits for the migrations before its init container
+  # fails (and is retried by Kubernetes).
+  waitSeconds: 900
+
+# ci-svc (git2-runner). Runners are not part of the chart: they need a
+# Docker daemon and run other people's code (R-05).
+ci:
+  enabled: true
+  # More than 1 needs an s3:// bucketURL: a file:// bucket is one
+  # ReadWriteOnce volume.
+  replicas: 1
+  dbPool: 10
+  # file:///var/lib/git2/bucket mounts a volume (kept on helm uninstall);
+  # s3://... uses the bucket and the credentials in extraEnvFrom.
+  bucketURL: file:///var/lib/git2/bucket
+  bucketStorage: 10Gi
+  storageClass: ""
+  # For example a Secret with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+  extraEnvFrom: []
+  resources: {}
+  # The runner port for build hosts, not behind the gateway (A-09).
+  runner:
+    service:
+      # NodePort or LoadBalancer need tlsSecret: runners send their token
+      # on every call.
+      type: ClusterIP
+      port: 9091
+      nodePort: null
+      annotations: {}
+    # A kubernetes.io/tls Secret for 9091.
+    tlsSecret: ""
+    # Who may reach 9091 (the build hosts). Exposed Services keep the
+    # client's address (externalTrafficPolicy Local), so this sees them.
+    cidrs: ["0.0.0.0/0"]

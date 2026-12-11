@@ -1,0 +1,73 @@
+{{- $c := dict "root" . "component" "git2" }}
+# git2 core: auth-svc and dash-api. Stateless, scales on its own.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "git2.name" $c }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+spec:
+  selector:
+    {{- include "git2.selector" $c | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "git2.name" $c }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+spec:
+  replicas: {{ .Values.git2.replicas }}
+  # One extra pod at a time during a rollout: the connection budget in
+  # validate.yaml counts exactly one.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels:
+      {{- include "git2.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "git2.selector" $c | nindent 8 }}
+      {{- include "git2.podAnnotations" . | nindent 6 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "git2.podSecurity" (dict "uid" 65532) | nindent 8 }}
+      initContainers:
+        {{- include "git2.waitForMigrations" . | nindent 8 }}
+      containers:
+        - name: git2
+          image: {{ include "git2.image" .Values.images.git2 }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- include "git2.containerSecurity" . | nindent 12 }}
+          env:
+            - {name: SERVER_PORT, value: "8080"}
+            - {name: ENVIRONMENT, value: prod}
+            {{- include "git2.secretEnv" (dict "root" . "name" "POSTGRES_DSN" "key" "postgres-dsn") | nindent 12 }}
+            {{- include "git2.secretEnv" (dict "root" . "name" "JWT_SECRET" "key" "jwt-secret") | nindent 12 }}
+            - {name: POSTGRES_MAX_CONNS, value: {{ .Values.git2.dbPool | quote }}}
+            - {name: REDIS_ADDR, value: {{ include "git2.redisAddr" . | quote }}}
+            - {name: GIT_SVC_GRPC_ADDR, value: {{ include "git2.gitSvcGRPC" . | quote }}}
+            - {name: TRUSTED_PROXY_CIDRS, value: {{ .Values.podCIDR | quote }}}
+            - {name: GIT2_EXTERNAL_URL, value: {{ required "externalURL is required: the address users type, http(s)://<host>[:port]" .Values.externalURL | quote }}}
+          ports:
+            - {name: http, containerPort: 8080}
+          # git2 core has no /readyz yet (assumptions.md B-04), only /healthz.
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.git2.resources | nindent 12 }}

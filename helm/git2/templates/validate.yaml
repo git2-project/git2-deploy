@@ -1,0 +1,34 @@
+{{- /*
+Render-time checks. Nothing is rendered; a broken promise stops the install.
+*/ -}}
+{{- if gt (len .Release.Name) 30 }}
+{{- fail "the release name must be at most 30 characters, so object names are never cut" }}
+{{- end }}
+{{- $url := required "externalURL is required: the address users type, http(s)://<host>[:port]" .Values.externalURL }}
+{{- $u := urlParse $url }}
+{{- if not (has $u.scheme (list "http" "https")) }}
+{{- fail "externalURL must start with http:// or https://" }}
+{{- end }}
+{{- if and (eq $u.scheme "http") (not (include "git2.loopback" $url)) }}
+{{- fail "externalURL must be https:// (NFR-04): plain HTTP is allowed on loopback only" }}
+{{- end }}
+{{- if not (has .Values.expose (list "loadBalancer" "ingress")) }}
+{{- fail "expose must be loadBalancer or ingress" }}
+{{- end }}
+{{- if and (eq $u.scheme "https") (eq .Values.expose "loadBalancer") (not .Values.gateway.tls.secretName) }}
+{{- fail "gateway.tls.secretName is required for an https:// externalURL with expose=loadBalancer: the gateway terminates TLS" }}
+{{- end }}
+{{- if and (eq $u.scheme "https") (eq .Values.expose "ingress") (not .Values.ingress.tlsSecret) }}
+{{- fail "ingress.tlsSecret is required for an https:// externalURL with expose=ingress" }}
+{{- end }}
+{{- if and .Values.ci.enabled (ne .Values.ci.runner.service.type "ClusterIP") (not .Values.ci.runner.tlsSecret) }}
+{{- fail "ci.runner.tlsSecret is required to expose the runner port: runners send their token on every call" }}
+{{- end }}
+{{- if .Values.postgresql.enabled }}
+{{- /* Rolling updates add one pod per Deployment; 5 for migrate, waits and psql. */ -}}
+{{- $need := add (mul (add (int .Values.git2.replicas) 1) (int .Values.git2.dbPool)) (mul (add (int .Values.gateway.replicas) 1) 4) (int .Values.gitSvc.dbPool) 5 }}
+{{- if .Values.ci.enabled }}{{ $need = add $need (mul (add (int .Values.ci.replicas) 1) (int .Values.ci.dbPool)) }}{{ end }}
+{{- if gt (int $need) (int .Values.postgresql.maxConnections) }}
+{{- fail (printf "the services may open %d database connections but postgresql.maxConnections is %d: raise it or lower the dbPool values" (int $need) (int .Values.postgresql.maxConnections)) }}
+{{- end }}
+{{- end }}
