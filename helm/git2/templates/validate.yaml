@@ -24,6 +24,10 @@ Render-time checks. Nothing is rendered; a broken promise stops the install.
 {{- if and .Values.ci.enabled (ne .Values.ci.runner.service.type "ClusterIP") (not .Values.ci.runner.tlsSecret) }}
 {{- fail "ci.runner.tlsSecret is required to expose the runner port: runners send their token on every call" }}
 {{- end }}
+{{- if and .Values.ci.enabled (empty .Values.ci.runner.cidrs) }}
+{{- /* The 9091 rule would render an empty from:, which Kubernetes reads as every source. */ -}}
+{{- fail "ci.runner.cidrs must name the build hosts' addresses: an empty list would open the runner port to every source" }}
+{{- end }}
 {{- if .Values.postgresql.enabled }}
 {{- /* Rolling updates add one pod per Deployment; 5 for migrate, waits and psql. */ -}}
 {{- $need := add (mul (add (int .Values.git2.replicas) 1) (int .Values.git2.dbPool)) (mul (add (int .Values.gateway.replicas) 1) 4) (int .Values.gitSvc.dbPool) 5 }}

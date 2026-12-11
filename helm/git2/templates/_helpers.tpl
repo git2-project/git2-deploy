@@ -58,6 +58,7 @@ annotations:
 {{- end -}}
 
 {{- define "git2.gitSvcGRPC" -}}{{ include "git2.addr" (dict "root" . "component" "git-svc" "port" 9090) }}{{- end -}}
+{{- define "git2.ciSvcGRPC" -}}{{ include "git2.addr" (dict "root" . "component" "ci-svc" "port" 9090) }}{{- end -}}
 
 {{/* Every git2 pod: non-root, no privilege escalation, default seccomp. */}}
 {{- define "git2.podSecurity" -}}
