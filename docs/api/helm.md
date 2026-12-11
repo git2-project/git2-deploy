@@ -61,8 +61,8 @@ The gateway then sees the controller as the client (Known limits).
 | `redis.enabled` | `true` | Redis without persistence. Off: set `redis.externalAddr`. |
 | `podCIDR` | `10.244.0.0/16` | git2 core believes `X-Real-IP` from these addresses (B-02). kind 10.244.0.0/16, k3s and k3d 10.42.0.0/16. |
 | `git2.dbPool`, `gitSvc.dbPool`, `ci.dbPool` | `10` | Database connections per pod (`POSTGRES_MAX_CONNS`). |
-| `ci.enabled` | `true` | ci-svc. Off: git-svc keeps its events in the outbox. |
-| `ci.bucketURL` | `file:///var/lib/git2/bucket` | Artifacts. `file://` mounts a volume (kept on uninstall); `s3://` with credentials from `ci.extraEnvFrom`; prefix, lifecycle rule and credentials in [snapshot-format.md](snapshot-format.md#ci-svc-in-the-same-bucket). git2 core gets `CI_SVC_GRPC_ADDR=<release>-ci-svc:9090` for Dash's pipeline pages. |
+| `ci.enabled` | `true` | ci-svc, and git2 core's `CI_SVC_GRPC_ADDR=<release>-ci-svc:9090` for Dash's pipeline pages. Off: git-svc keeps its events in the outbox. |
+| `ci.bucketURL` | `file:///var/lib/git2/bucket` | Artifacts. `file://` mounts a volume (kept on uninstall); `s3://` with credentials from `ci.extraEnvFrom`; prefix, lifecycle rule and credentials in [snapshot-format.md](snapshot-format.md#ci-svc-in-the-same-bucket). |
 | `ci.runner.service.type` | `ClusterIP` | The runner port for build hosts: `LoadBalancer` or `NodePort` to expose it, only with `ci.runner.tlsSecret`. |
 | `ci.runner.cidrs` | `[0.0.0.0/0]` | Who may reach 9091. Set the build hosts' addresses. An empty list stops the render: the rule would admit every source. |
 | `*.resources`, `*.storage`, `*.storageClass` | empty, sizes | Requests, limits and volumes. |

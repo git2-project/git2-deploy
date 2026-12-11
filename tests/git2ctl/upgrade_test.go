@@ -28,6 +28,24 @@ func installed(t *testing.T) (*git2ctl.Installer, *fakeDocker, *git2ctl.Config) 
 	return in, d, c
 }
 
+// storeCISvcImage writes image into the installed git2.yaml as ci_svc_image,
+// through the config itself rather than by editing its text.
+func storeCISvcImage(t *testing.T, dir, image string) {
+	t.Helper()
+	c, err := git2ctl.LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Source.CISvcImage = image
+	raw, err := c.YAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, git2ctl.ConfigFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUpgradeKeepsSecretsAndMovesTheSource(t *testing.T) {
 	in, d, before := installed(t)
 	const tag = "https://github.com/git2-project/git2-codeplane.git#v0.3.0"
@@ -197,18 +215,7 @@ func TestUpgradeMovesAnOldDefaultCISvcImage(t *testing.T) {
 		{"registry.example.com/ci-svc:mine", "registry.example.com/ci-svc:mine"},
 	} {
 		in, _, _ := installed(t)
-		path := filepath.Join(in.Dir, git2ctl.ConfigFile)
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw = []byte(strings.Replace(string(raw), "ci_svc_image: "+git2ctl.DefaultCISvcImage, "ci_svc_image: "+tc.stored, 1))
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if c, _ := git2ctl.LoadConfig(in.Dir); c.Source.CISvcImage != tc.stored {
-			t.Fatalf("setup: ci_svc_image = %q, want %q", c.Source.CISvcImage, tc.stored)
-		}
+		storeCISvcImage(t, in.Dir, tc.stored)
 		if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -338,15 +345,7 @@ func TestUpgradeKeepsADeliberateBuildFromMain(t *testing.T) {
 		if err := in.Install(context.Background(), c); err != nil {
 			t.Fatal(err)
 		}
-		path := filepath.Join(in.Dir, git2ctl.ConfigFile)
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw = []byte(strings.Replace(string(raw), "ci_svc_image: "+git2ctl.DefaultCISvcImage, "ci_svc_image: "+stored, 1))
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		storeCISvcImage(t, in.Dir, stored)
 		if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
 			t.Fatal(err)
 		}

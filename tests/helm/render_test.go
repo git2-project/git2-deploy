@@ -523,6 +523,8 @@ func TestCISvcImageIsGit2ctlsDefault(t *testing.T) {
 
 func TestCIOff(t *testing.T) {
 	objs := mustRender(t, "ci.enabled=false", "secrets.ciSecretsKey=")
+	// No runner port, so no runner CIDRs to check.
+	mustRender(t, "ci.enabled=false", "secrets.ciSecretsKey=", "ci.runner.cidrs=null")
 	for _, o := range objs {
 		if strings.Contains(o.Metadata.Name, "ci-") {
 			t.Errorf("ci.enabled=false renders %s %s", o.Kind, o.Metadata.Name)

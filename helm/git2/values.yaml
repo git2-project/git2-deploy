@@ -21,7 +21,7 @@ images:
   gateway: {repository: ghcr.io/git2-project/git2-gateway, tag: dev}
   migrate: {repository: ghcr.io/git2-project/git2-migrate, tag: dev}
   gitSvc: {repository: ghcr.io/git2-project/git-svc, tag: dev}
-  # Pulled from git2-runner's image pipeline (ADR 0005), pinned by commit.
+  # Pulled from git2-runner's image pipeline (ADR 0005), pinned to a release tag.
   ciSvc: {repository: ghcr.io/git2-project/ci-svc, tag: "0.5.0"}
   pullPolicy: IfNotPresent
 imagePullSecrets: []
