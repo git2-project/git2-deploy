@@ -80,6 +80,7 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	if c.Source.Runner == legacyDefaultRunnerSrc && c.Source.CISvcImage == "" {
 		c.Source.Runner = ""
 	}
+	// After the check above, which reads an empty image as "before #35".
 	if slices.Contains(previousDefaultCISvcImages, c.Source.CISvcImage) {
 		c.Source.CISvcImage = ""
 	}

@@ -322,23 +322,40 @@ func TestUpgradeMovesAPre35InstallToTheImage(t *testing.T) {
 }
 
 // A build from git2-runner main chosen after #35 is not the legacy default.
+// Also when git2.yaml still names the previous default image: moving that
+// image must not make the build from main look like a pre-#35 git2.yaml.
 func TestUpgradeKeepsADeliberateBuildFromMain(t *testing.T) {
 	const src = "https://github.com/git2-project/git2-runner.git#main"
-	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:" + strconv.Itoa(freePort(t)),
-		WithGitSvc: true, RunnerSrc: src})
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := okDocker()
-	d.ciHealth, d.ciContainer = "healthy", "0123abcd\n"
-	in, _ := installer(t, d, readyProbe)
-	if err := in.Install(context.Background(), c); err != nil {
-		t.Fatal(err)
-	}
-	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if after, _ := git2ctl.LoadConfig(in.Dir); after.Source.Runner != src {
-		t.Fatalf("runner = %q, want the chosen %s kept", after.Source.Runner, src)
+	for _, stored := range []string{git2ctl.DefaultCISvcImage, "ghcr.io/git2-project/ci-svc:sha-95e6ae8"} {
+		c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:" + strconv.Itoa(freePort(t)),
+			WithGitSvc: true, RunnerSrc: src})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := okDocker()
+		d.ciHealth, d.ciContainer = "healthy", "0123abcd\n"
+		in, _ := installer(t, d, readyProbe)
+		if err := in.Install(context.Background(), c); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(in.Dir, git2ctl.ConfigFile)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = []byte(strings.Replace(string(raw), "ci_svc_image: "+git2ctl.DefaultCISvcImage, "ci_svc_image: "+stored, 1))
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		after, _ := git2ctl.LoadConfig(in.Dir)
+		if after.Source.Runner != src {
+			t.Fatalf("stored %s: runner = %q, want the chosen %s kept", stored, after.Source.Runner, src)
+		}
+		if after.Source.CISvcImage != git2ctl.DefaultCISvcImage {
+			t.Errorf("stored %s: ci_svc_image = %q, want %s", stored, after.Source.CISvcImage, git2ctl.DefaultCISvcImage)
+		}
 	}
 }

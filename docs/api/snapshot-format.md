@@ -46,7 +46,7 @@ ci-svc keeps job artifacts under `ci/` (git2-runner `config.md`, `GIT2_CISVC_BUC
               "Filter": {"Prefix": "<prefix>ci/artifacts/"}, "Expiration": {"Days": 365}}]}
   ```
   `aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration file://rule.json`. It replaces the bucket's whole lifecycle configuration, so merge it with any rule already there.
-- **Its own credentials**, never backup-svc's: get, put and delete objects on `<prefix>ci/*` only, and no `s3:ListBucket` (git2-runner#69). ci-svc's health check reads and writes `ci/.healthz`, which that covers. Then ci-svc cannot read or delete a snapshot.
+- **Its own credentials**, never backup-svc's: `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on `arn:aws:s3:::<bucket>/<prefix>ci/*` only, and no `s3:ListBucket` (git2-runner#69). ci-svc's health check reads and writes `ci/.healthz`, which that covers. Then ci-svc cannot read or delete a snapshot. Where a key cannot be limited to a prefix (R2 API tokens are scoped to whole buckets), give ci-svc its own bucket instead.
 
 ## Inside the archive
 

@@ -56,7 +56,7 @@ spec:
             # Who receives git-svc's events (git2-codeplane ADR 0014). Empty:
             # the relay is off and events wait in the outbox.
             - name: GIT2_GITSVC_EVENT_SINKS
-              value: {{ if .Values.ci.enabled }}{{ printf "%s=git.v1.RepositoryPushed" (include "git2.addr" (dict "root" . "component" "ci-svc" "port" 9090)) | quote }}{{ else }}""{{ end }}
+              value: {{ if .Values.ci.enabled }}{{ printf "%s=git.v1.RepositoryPushed" (include "git2.ciSvcGRPC" .) | quote }}{{ else }}""{{ end }}
             - {name: POSTGRES_MAX_CONNS, value: {{ .Values.gitSvc.dbPool | quote }}}
           ports:
             - {name: grpc, containerPort: 9090}

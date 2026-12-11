@@ -24,7 +24,7 @@ Render-time checks. Nothing is rendered; a broken promise stops the install.
 {{- if and .Values.ci.enabled (ne .Values.ci.runner.service.type "ClusterIP") (not .Values.ci.runner.tlsSecret) }}
 {{- fail "ci.runner.tlsSecret is required to expose the runner port: runners send their token on every call" }}
 {{- end }}
-{{- if and .Values.ci.enabled (empty .Values.ci.runner.cidrs) }}
+{{- if and .Values.ci.enabled (empty (compact (.Values.ci.runner.cidrs | default list))) }}
 {{- /* The 9091 rule would render an empty from:, which Kubernetes reads as every source. */ -}}
 {{- fail "ci.runner.cidrs must name the build hosts' addresses: an empty list would open the runner port to every source" }}
 {{- end }}

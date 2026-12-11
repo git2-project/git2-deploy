@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/git2-project/git2-deploy/internal/git2ctl"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -93,7 +94,8 @@ type container struct {
 		Name  string `yaml:"name"`
 		Value string `yaml:"value"`
 	} `yaml:"env"`
-	Args []string `yaml:"args"`
+	Args  []string `yaml:"args"`
+	Image string   `yaml:"image"`
 }
 
 func (c container) env(name string) (string, bool) {
@@ -361,6 +363,7 @@ func TestRenderRefusesWithoutSecrets(t *testing.T) {
 		{"runner port exposed without TLS", []string{"ci.runner.service.type=LoadBalancer"}, "ci.runner.tlsSecret is required"},
 		// An empty from: in a NetworkPolicy rule admits every source.
 		{"runner port open to everyone", []string{"ci.runner.cidrs=null"}, "ci.runner.cidrs must name"},
+		{"runner CIDRs only empty strings", []string{"ci.runner.cidrs={}"}, "ci.runner.cidrs must name"},
 		{"pools larger than max_connections", []string{"git2.replicas=20"}, "database connections"},
 	}
 	for _, tc := range cases {
@@ -491,26 +494,31 @@ func TestExternalDatabaseAndExistingSecret(t *testing.T) {
 // git2 core finds ci-svc for Dash's pipeline pages (git2#83) through
 // CI_SVC_GRPC_ADDR; without it they answer that pipelines are unavailable.
 func TestGit2CoreFindsCISvc(t *testing.T) {
-	if got := git2Env(t, mustRender(t), "CI_SVC_GRPC_ADDR"); got != "t-ci-svc:9090" {
+	git2 := func(objs []object) container {
+		d := find(objs, "Deployment", "t-git2")
+		if d == nil {
+			t.Fatal("no Deployment t-git2")
+		}
+		return d.Spec.Template.Spec.Containers[0]
+	}
+	if got, _ := git2(mustRender(t)).env("CI_SVC_GRPC_ADDR"); got != "t-ci-svc:9090" {
 		t.Errorf("git2 core CI_SVC_GRPC_ADDR = %q, want t-ci-svc:9090", got)
 	}
-	if got := git2Env(t, mustRender(t, "ci.enabled=false", "secrets.ciSecretsKey="), "CI_SVC_GRPC_ADDR"); got != "" {
-		t.Errorf("CI off, git2 core CI_SVC_GRPC_ADDR = %q, want none", got)
+	if got, ok := git2(mustRender(t, "ci.enabled=false", "secrets.ciSecretsKey=")).env("CI_SVC_GRPC_ADDR"); ok {
+		t.Errorf("CI off, git2 core has CI_SVC_GRPC_ADDR=%q, want none", got)
 	}
 }
 
-func git2Env(t *testing.T, objs []object, name string) string {
-	t.Helper()
-	d := find(objs, "Deployment", "t-git2")
+// The chart runs the ci-svc git2ctl and Compose pin; the pin moves by hand
+// (ADR 0005), so a bump that misses values.yaml fails here.
+func TestCISvcImageIsGit2ctlsDefault(t *testing.T) {
+	d := find(mustRender(t), "Deployment", "t-ci-svc")
 	if d == nil {
-		t.Fatal("no Deployment t-git2")
+		t.Fatal("no Deployment t-ci-svc")
 	}
-	for _, e := range d.Spec.Template.Spec.Containers[0].Env {
-		if e.Name == name {
-			return e.Value
-		}
+	if got := d.Spec.Template.Spec.Containers[0].Image; got != git2ctl.DefaultCISvcImage {
+		t.Errorf("ci-svc image %q, want git2ctl's %s", got, git2ctl.DefaultCISvcImage)
 	}
-	return ""
 }
 
 func TestCIOff(t *testing.T) {
