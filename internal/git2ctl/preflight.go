@@ -126,7 +126,7 @@ func projectUnused(ctx context.Context, run Runner, project string) error {
 
 // startOver is the command that removes a project's containers and volumes.
 func startOver(project string) string {
-	return fmt.Sprintf("`docker compose -p %s down -v` (this deletes its database and repositories)", project)
+	return fmt.Sprintf("`docker compose -p %s down -v` (this deletes its database, repositories and CI artifacts)", project)
 }
 
 // portFree tries to listen where the gateway will. It is a check, not a

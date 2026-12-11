@@ -1,0 +1,89 @@
+{{- if .Values.postgresql.enabled }}
+{{- $c := dict "root" . "component" "postgres" }}
+# Single-pod PostgreSQL for kind, k3d and small installs. Production points
+# postgresql.externalDSN at a managed or HA database instead. Same rules as
+# Compose (ADR 0002): data under /var/lib/postgresql, the password applies
+# only when the volume is first created, a new major does not upgrade data.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "git2.name" $c }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+spec:
+  selector:
+    {{- include "git2.selector" $c | nindent 4 }}
+  ports:
+    - name: postgres
+      port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "git2.name" $c }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+spec:
+  serviceName: {{ include "git2.name" $c }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "git2.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "git2.selector" $c | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "git2.podSecurity" (dict "uid" 70) | nindent 8 }}
+      containers:
+        - name: postgres
+          image: {{ .Values.postgresql.image }}
+          securityContext:
+            {{- include "git2.containerSecurity" . | nindent 12 }}
+          env:
+            - {name: POSTGRES_USER, value: git2}
+            - {name: POSTGRES_DB, value: git2}
+            {{- include "git2.secretEnv" (dict "root" . "name" "POSTGRES_PASSWORD" "key" "postgres-password") | nindent 12 }}
+          ports:
+            - {name: postgres, containerPort: 5432}
+          args: ["-c", "max_connections={{ .Values.postgresql.maxConnections }}"]
+          # Over TCP: the first-start server listens on the socket only.
+          # Crash recovery replays WAL and refuses connections meanwhile; the
+          # startup probe gives it 10 minutes before liveness may restart it.
+          startupProbe:
+            exec: {command: ["pg_isready", "-h", "127.0.0.1", "-U", "git2", "-d", "git2"]}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec: {command: ["pg_isready", "-h", "127.0.0.1", "-U", "git2", "-d", "git2"]}
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            exec: {command: ["pg_isready", "-h", "127.0.0.1", "-U", "git2", "-d", "git2"]}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.postgresql.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql}
+            - {name: run, mountPath: /var/run/postgresql}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: run, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.postgresql.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.postgresql.storage }}
+{{- end }}

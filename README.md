@@ -14,7 +14,7 @@
 | `docs/api/` | Reference for the other lanes: Compose, gateway, backup, snapshot format |
 | `tests/` | End-to-end checks against a real Compose stack |
 | `cmd/git2ctl/`, `internal/git2ctl/` | The operator CLI. `git2ctl install` takes a machine from zero to a running instance ([docs](docs/api/git2ctl.md)) |
-| `helm/` | Helm chart for multi-node Kubernetes installs (W6–W7) |
+| `helm/` | Helm chart for Kubernetes installs, one workload per service ([`docs/api/helm.md`](docs/api/helm.md)) |
 
 ## The three promises
 

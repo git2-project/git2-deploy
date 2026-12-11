@@ -1,0 +1,56 @@
+{{- /*
+Who may call whom. A pod selected by a policy accepts only what a rule
+lists. Always rendered: git-svc 9080 trusts X-Git2-User-Id and ci-svc 9090
+trusts every caller, so these policies are their only guard (no off switch).
+The CNI must enforce them; `helm test` checks that it does. The gateway has no policy: the Ingress controller, in its own
+namespace, must reach it. Kubelet probes are not affected.
+*/ -}}
+{{- $root := . }}
+{{- $rules := list
+  (dict "to" "git2" "port" 8080 "from" (list "gateway"))
+  (dict "to" "git-svc" "port" 9080 "from" (list "gateway"))
+  (dict "to" "git-svc" "port" 9090 "from" (list "gateway" "git2" "ci-svc"))
+}}
+{{- if .Values.postgresql.enabled }}
+{{- $rules = append $rules (dict "to" "postgres" "port" 5432 "from" (list "gateway" "git2" "git-svc" "ci-svc" "migrate")) }}
+{{- end }}
+{{- if .Values.redis.enabled }}
+{{- $rules = append $rules (dict "to" "redis" "port" 6379 "from" (list "gateway" "git2" "ci-svc")) }}
+{{- end }}
+{{- if .Values.ci.enabled }}
+{{- $rules = append $rules (dict "to" "ci-svc" "port" 9090 "from" (list "git2" "git-svc")) }}
+{{- end }}
+{{- range $target := list "git2" "git-svc" "postgres" "redis" "ci-svc" }}
+{{- $mine := list }}
+{{- range $rules }}{{ if eq .to $target }}{{ $mine = append $mine . }}{{ end }}{{ end }}
+{{- if $mine }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "git2.name" (dict "root" $root "component" $target) }}
+  labels:
+    {{- include "git2.labels" (dict "root" $root "component" $target) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "git2.selector" (dict "root" $root "component" $target) | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    {{- range $mine }}
+    - ports:
+        - {protocol: TCP, port: {{ .port }}}
+      from:
+        {{- include "git2.from" (dict "root" $root "components" .from) | nindent 8 }}
+    {{- end }}
+    {{- if eq $target "ci-svc" }}
+    # The runner port: build hosts, from ci.runnerCIDRs.
+    - ports:
+        - {protocol: TCP, port: 9091}
+      from:
+        {{- range $root.Values.ci.runner.cidrs }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}

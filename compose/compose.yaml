@@ -205,19 +205,35 @@ services:
       retries: 6
       start_period: 10s
 
+  # ── ci-bucket-init: gives the artifact volume to ci-svc's uid ──────────
+  # A new named volume is owned by root and ci-svc runs as 65532, and
+  # git2-runner's image has no directory a volume could copy its owner from.
+  # Only the volume's top directory is changed; ci-svc creates ci/ itself.
+  ci-bucket-init:
+    profiles: [ci]
+    image: alpine:3.22
+    <<: *hardening
+    # root with CHOWN alone, no network: it can only hand over this volume.
+    user: "0:0"
+    cap_add: [CHOWN]
+    network_mode: none
+    command: ["chown", "65532:65532", "/bucket"]
+    volumes:
+      - ci-bucket:/bucket
+    restart: "no"
+
   # ── ci-svc: pipelines, jobs, runners, CI secrets (git2-runner) ─────────
   # Opt-in with `--profile ci` (with `--profile git-svc`, where it reads
   # .git2-ci.yml). Reference: git2-runner docs/api/config.md. It refuses to
   # start until git2's migrations 003, 006 and 007 are applied, or when
   # GIT2_CI_SECRETS_KEY is missing or differs from the key the stored CI
   # secrets were encrypted with.
+  # Pulled from git2-runner's image pipeline (git2-runner#60), pinned by
+  # commit until it tags releases. compose.ci-build.yaml builds it from
+  # RUNNER_SRC instead.
   ci-svc:
     profiles: [ci]
-    image: ghcr.io/git2-project/ci-svc:${GIT2_TAG:-dev}
-    build:
-      context: ../images/ci-svc
-      additional_contexts:
-        src: ${RUNNER_SRC:-../../git2-runner}
+    image: ${GIT2_CISVC_IMAGE:-ghcr.io/git2-project/ci-svc:sha-95e6ae8}
     <<: *hardening
     restart: unless-stopped
     environment:
@@ -230,6 +246,12 @@ services:
       # Every CI secret is encrypted with it: it must be in every backup
       # (git2-runner A-05).
       GIT2_CI_SECRETS_KEY: ${GIT2_CI_SECRETS_KEY:-}
+      # Job artifacts (git2-runner#64). ci-svc writes only under ci/ (A-06).
+      # Not restore data: the rows are in the dump, and an artifact whose
+      # bytes are missing answers NOT_FOUND (git2-runner ADR 0011).
+      GIT2_CISVC_BUCKET_URL: ${GIT2_CISVC_BUCKET_URL:-file:///var/lib/git2/bucket}
+    volumes:
+      - ci-bucket:/var/lib/git2/bucket
     # ci-svc waits up to 20 s for in-flight work on SIGTERM.
     stop_grace_period: 30s
     depends_on:
@@ -239,18 +261,21 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      ci-bucket-init:
+        condition: service_completed_successfully
     # 9090 (pipelines, runner admin, secrets, EventSink) stays on this network.
     expose:
       - "9090"
     # 9091 is the runner port: build hosts dial it, and it is not behind the
-    # gateway (A-09). Loopback by default, for a runner on this host. It is
-    # plain gRPC and runners send their token on it, so bind it to another
-    # address only on a private network to the build hosts.
+    # gateway (A-09). Loopback by default, for a runner on this host. Here it
+    # is plain gRPC and runners send their token on it, so bind it to another
+    # address only on a private network; compose.tls.yaml puts TLS on it.
     ports:
       - "${GIT2_RUNNER_BIND:-127.0.0.1}:${GIT2_RUNNER_PORT:-9091}:9091"
-    # The standard gRPC health service, SERVING while ci-svc serves.
+    # `ci-svc health` asks the standard gRPC health service on 9090 and exits
+    # 0 only for SERVING (git2-runner#59). The image has no other probe.
     healthcheck:
-      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=127.0.0.1:9090"]
+      test: ["CMD", "/usr/local/bin/ci-svc", "health"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -268,3 +293,4 @@ networks:
 volumes:
   postgres-data:
   repositories:
+  ci-bucket:

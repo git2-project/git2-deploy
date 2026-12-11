@@ -1,0 +1,12 @@
+apiVersion: v2
+name: git2
+description: git2 on Kubernetes, one workload per service, the gateway as the only Ingress.
+type: application
+# The chart's own version. The services' versions are the image tags in
+# values.yaml (images are built in this repo, ADR 0001).
+version: 0.1.0
+appVersion: "dev"
+kubeVersion: ">=1.29.0-0"
+home: https://github.com/git2-project/git2-deploy
+sources:
+  - https://github.com/git2-project/git2-deploy

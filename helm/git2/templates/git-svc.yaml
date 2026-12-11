@@ -1,0 +1,89 @@
+{{- $c := dict "root" . "component" "git-svc" }}
+# git-svc, the Git engine (git2-codeplane). One replica per volume, never
+# more: the repositories live on one ReadWriteOnce volume (assumptions.md).
+# gRPC on 9090; Smart HTTP on 9080 trusts X-Git2-User-Id from any caller,
+# so the NetworkPolicy lets only the gateway reach 9080.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "git2.name" $c }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+spec:
+  selector:
+    {{- include "git2.selector" $c | nindent 4 }}
+  ports:
+    - {name: grpc, port: 9090}
+    - {name: http, port: 9080}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "git2.name" $c }}
+  labels:
+    {{- include "git2.labels" $c | nindent 4 }}
+spec:
+  serviceName: {{ include "git2.name" $c }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "git2.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "git2.selector" $c | nindent 8 }}
+      {{- include "git2.podAnnotations" . | nindent 6 }}
+    spec:
+      automountServiceAccountToken: false
+      # git-svc waits up to 20 s for in-flight RPCs on shutdown.
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "git2.podSecurity" (dict "uid" 10001) | nindent 8 }}
+      initContainers:
+        {{- include "git2.waitForMigrations" . | nindent 8 }}
+      containers:
+        - name: git-svc
+          image: {{ include "git2.image" .Values.images.gitSvc }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- include "git2.containerSecurity" . | nindent 12 }}
+          env:
+            {{- include "git2.secretEnv" (dict "root" . "name" "POSTGRES_DSN" "key" "postgres-dsn") | nindent 12 }}
+            # Who receives git-svc's events (git2-codeplane ADR 0014). Empty:
+            # the relay is off and events wait in the outbox.
+            - name: GIT2_GITSVC_EVENT_SINKS
+              value: {{ if .Values.ci.enabled }}{{ printf "%s=git.v1.RepositoryPushed" (include "git2.addr" (dict "root" . "component" "ci-svc" "port" 9090)) | quote }}{{ else }}""{{ end }}
+            - {name: POSTGRES_MAX_CONNS, value: {{ .Values.gitSvc.dbPool | quote }}}
+          ports:
+            - {name: grpc, containerPort: 9090}
+            - {name: http, containerPort: 9080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.gitSvc.resources | nindent 12 }}
+          volumeMounts:
+            - {name: repositories, mountPath: /var/lib/git2}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.gitSvc.tmpSize }}
+  volumeClaimTemplates:
+    - metadata:
+        name: repositories
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.gitSvc.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.gitSvc.storage }}

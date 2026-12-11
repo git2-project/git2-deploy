@@ -1,0 +1,17 @@
+# Build ci-svc from a git2-runner source instead of pulling its published
+# image (compose.yaml). For working on git2-runner, or before an image exists
+# for the commit you need.
+#
+#   docker compose -f compose.yaml -f compose.ci-build.yaml --profile git-svc --profile ci up -d --build
+#
+# RUNNER_SRC is a local checkout (relative to compose/) or a Git URL with a
+# ref. git2ctl adds this file when git2.yaml has source.runner.
+# Reference: docs/api/compose.md, "CI".
+
+services:
+  ci-svc:
+    image: ghcr.io/git2-project/ci-svc:${GIT2_TAG:-dev}
+    build:
+      context: ../images/ci-svc
+      additional_contexts:
+        src: ${RUNNER_SRC:-../../git2-runner}

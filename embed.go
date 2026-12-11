@@ -7,5 +7,5 @@ import "embed"
 
 // Stack holds compose/compose.yaml, compose/compose.tls.yaml and images/.
 //
-//go:embed compose/compose.yaml compose/compose.tls.yaml images
+//go:embed compose/compose.yaml compose/compose.tls.yaml compose/compose.ci-build.yaml images
 var Stack embed.FS

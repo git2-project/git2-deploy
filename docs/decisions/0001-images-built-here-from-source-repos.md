@@ -1,6 +1,6 @@
 # 0001. Image recipes live here and build from the source repos
 
-- Status: Accepted
+- Status: Accepted; amended by [0005](0005-ci-svc-pulled-from-git2-runner.md) for ci-svc
 - Date: 2026-10-28
 
 ## Context

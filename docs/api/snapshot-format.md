@@ -64,6 +64,7 @@ A snapshot is accepted only when (`Verify`): `snapshot.json` exists and its `for
 Not in the archive:
 - Redis. It holds nothing durable.
 - `ci/cache/` and the rest of the bucket. Restore keeps using the same bucket, or a bucket migration copies it.
+  - `ci/artifacts/` too (git2#80, `013_ci_artifacts.sql`). Their rows in `ci_svc.artifacts` are in the dump, the bytes are not, so rows and objects can part ways: an artifact written after the snapshot comes back as an object without a row, removed by the bucket's 365-day lifecycle rule on `ci/artifacts/` (git2-runner ADR 0011); a restore onto an empty or different bucket leaves rows without objects, and ci-svc answers `NOT_FOUND` for them. To keep artifacts across a move, copy `ci/artifacts/` with the rest of the bucket.
 - git-svc's `tmp/`, `home/` and `trash/` (git2-codeplane's version note of 26 Oct).
 
 ## Order and consistency

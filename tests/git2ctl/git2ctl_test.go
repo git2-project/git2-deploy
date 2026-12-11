@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	deploy "github.com/git2-project/git2-deploy"
 	"github.com/git2-project/git2-deploy/internal/git2ctl"
 	"io"
 	"net"
@@ -30,7 +31,10 @@ type fakeDocker struct {
 	containers, volumes string
 	// ciHealth answers `compose ps --format {{.Health}} ci-svc`.
 	ciHealth string
-	calls    [][]string
+	// ciContainer answers `compose ps -a -q ci-svc`; pendingPushes the
+	// outbox count asked through psql.
+	ciContainer, pendingPushes string
+	calls                      [][]string
 }
 
 func (f *fakeDocker) Run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -47,6 +51,10 @@ func (f *fakeDocker) Run(_ context.Context, name string, args ...string) ([]byte
 		return []byte(f.containers), nil
 	case slices.Equal(args, []string{"volume", "ls", "-q", "--filter", "label=com.docker.compose.project=git2"}):
 		return []byte(f.volumes), nil
+	case slices.Contains(args, "psql"):
+		return []byte(f.pendingPushes + "\n"), nil
+	case slices.Contains(args, "ps") && slices.Contains(args, "-q") && slices.Contains(args, "ci-svc"):
+		return []byte(f.ciContainer), nil
 	case slices.Contains(args, "ps") && slices.Contains(args, "ci-svc"):
 		return []byte(f.ciHealth + "\n"), nil
 	case slices.Contains(args, "up"):
@@ -333,7 +341,7 @@ func TestInstallWithTLSAndGitSvc(t *testing.T) {
 		return readyProbe(ctx, path)
 	})
 	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "https://git.example.test:" + strconv.Itoa(freePort(t)), TLSDir: tlsDir(t),
-		HTTPPort: freePort(t), WithGitSvc: true})
+		HTTPPort: freePort(t), WithGitSvc: true, WithCI: ptr(false)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,13 +434,13 @@ func TestTheCIKeyIs32RandomBytesInBase64(t *testing.T) {
 
 func TestEnvHasTheCIKeyAlwaysAndTheEventSinkOnlyWithCI(t *testing.T) {
 	without, _ := plainConfig(t).Env()
-	if !bytes.Contains(without, []byte("GIT2_CI_SECRETS_KEY=")) || !bytes.Contains(without, []byte("RUNNER_SRC=")) {
+	if !bytes.Contains(without, []byte("GIT2_CI_SECRETS_KEY=")) || !bytes.Contains(without, []byte("GIT2_CISVC_IMAGE=")) {
 		t.Errorf("env lacks the CI key or the runner source:\n%s", without)
 	}
 	if bytes.Contains(without, []byte("GIT2_GITSVC_EVENT_SINKS")) {
 		t.Errorf("git-svc sends pushes to ci-svc although CI is off:\n%s", without)
 	}
-	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:8080", WithGitSvc: true, WithCI: true})
+	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:8080", WithGitSvc: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +451,7 @@ func TestEnvHasTheCIKeyAlwaysAndTheEventSinkOnlyWithCI(t *testing.T) {
 }
 
 func TestCINeedsGitSvc(t *testing.T) {
-	_, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:8080", WithCI: true})
+	_, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:8080", WithCI: ptr(true)})
 	if err == nil || !strings.Contains(err.Error(), "--with-git-svc") {
 		t.Fatalf("err = %v; ci-svc without git-svc can never start a pipeline", err)
 	}
@@ -452,7 +460,7 @@ func TestCINeedsGitSvc(t *testing.T) {
 func ciConfig(t *testing.T) *git2ctl.Config {
 	t.Helper()
 	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:" + strconv.Itoa(freePort(t)),
-		WithGitSvc: true, WithCI: true})
+		WithGitSvc: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,5 +512,130 @@ func TestEnvAlwaysHasTheExternalURL(t *testing.T) {
 	env, _ := c.Env()
 	if !bytes.Contains(env, []byte("GIT2_EXTERNAL_URL=http://localhost:8080\n")) {
 		t.Fatalf("plain-HTTP env lacks GIT2_EXTERNAL_URL:\n%s", env)
+	}
+}
+
+// #35 item 2: ci-svc comes from git2-runner's published image unless the
+// operator asks to build it from a source.
+func TestCISvcIsPulledUnlessARunnerSourceIsGiven(t *testing.T) {
+	d := okDocker()
+	d.ciHealth = "healthy"
+	in, dir := installer(t, d, readyProbe)
+	if err := in.Install(context.Background(), ciConfig(t)); err != nil {
+		t.Fatal(err)
+	}
+	env, err := os.ReadFile(filepath.Join(dir, git2ctl.EnvFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(env, []byte("GIT2_CISVC_IMAGE="+git2ctl.DefaultCISvcImage+"\n")) || bytes.Contains(env, []byte("RUNNER_SRC=")) {
+		t.Fatalf("want the published image and no runner source:\n%s", env)
+	}
+	for _, a := range d.composeCall("up") {
+		if strings.HasSuffix(a, "compose.ci-build.yaml") {
+			t.Fatalf("compose up = %v builds ci-svc although no source was given", d.composeCall("up"))
+		}
+	}
+}
+
+func TestARunnerSourceBuildsCISvc(t *testing.T) {
+	const src = "https://github.com/git2-project/git2-runner.git#main"
+	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:" + strconv.Itoa(freePort(t)),
+		WithGitSvc: true, RunnerSrc: src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := okDocker()
+	d.ciHealth = "healthy"
+	in, dir := installer(t, d, readyProbe)
+	if err := in.Install(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	env, _ := os.ReadFile(filepath.Join(dir, git2ctl.EnvFile))
+	if !bytes.Contains(env, []byte("RUNNER_SRC="+src+"\n")) {
+		t.Fatalf(".env has no RUNNER_SRC:\n%s", env)
+	}
+	if !slices.ContainsFunc(d.composeCall("up"), func(a string) bool { return strings.HasSuffix(a, "compose.ci-build.yaml") }) {
+		t.Fatalf("compose up = %v, want compose.ci-build.yaml", d.composeCall("up"))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "compose", "compose.ci-build.yaml")); err != nil {
+		t.Fatalf("the build overlay was not written: %v", err)
+	}
+}
+
+// git2-runner deploy.md §5: until the console has a runners screen, the
+// operator needs the command that makes the first registration token.
+func TestInstallWithCIPrintsHowToAddARunner(t *testing.T) {
+	d := okDocker()
+	d.ciHealth = "healthy"
+	in, _ := installer(t, d, readyProbe)
+	var out bytes.Buffer
+	in.Out = &out
+	if err := in.Install(context.Background(), ciConfig(t)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "exec ci-svc /usr/local/bin/ci-svc registration-token") {
+		t.Fatalf("no registration-token hint in:\n%s", out.String())
+	}
+	out.Reset()
+	in2, _ := installer(t, okDocker(), readyProbe)
+	in2.Out = &out
+	if err := in2.Install(context.Background(), plainConfig(t)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "registration-token") {
+		t.Fatalf("a hint about runners on an instance without CI:\n%s", out.String())
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// #35 item 4: CI is on by default, follows git-svc when not asked for, and
+// an explicit --with-ci without git-svc is refused.
+func TestCIDefaultsToOnWithGitSvc(t *testing.T) {
+	cases := []struct {
+		name    string
+		gitSvc  bool
+		ci      *bool
+		want    bool
+		wantErr bool
+	}{
+		{name: "default", gitSvc: true, want: true},
+		{name: "no git-svc, CI not asked", gitSvc: false, want: false},
+		{name: "CI off", gitSvc: true, ci: ptr(false), want: false},
+		{name: "CI asked without git-svc", gitSvc: false, ci: ptr(true), wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:8080", WithGitSvc: tc.gitSvc, WithCI: tc.ci})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("accepted CI without git-svc")
+				}
+				return
+			}
+			if err != nil || c.WithCI != tc.want {
+				t.Fatalf("with_ci = %v, %v; want %v", c != nil && c.WithCI, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestInstallRefusesBothARunnerSourceAndAnImage(t *testing.T) {
+	_, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:8080", WithGitSvc: true,
+		RunnerSrc: "../../git2-runner", CISvcImage: "ghcr.io/git2-project/ci-svc:0.5.0"})
+	if err == nil {
+		t.Fatal("both a runner source and an image were accepted")
+	}
+}
+
+// Plain Compose and git2ctl must run the same ci-svc by default.
+func TestComposeAndGit2ctlPinTheSameCISvcImage(t *testing.T) {
+	raw, err := deploy.Stack.ReadFile("compose/compose.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte("${GIT2_CISVC_IMAGE:-"+git2ctl.DefaultCISvcImage+"}")) {
+		t.Fatalf("compose.yaml's default ci-svc image differs from git2ctl's %s", git2ctl.DefaultCISvcImage)
 	}
 }

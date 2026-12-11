@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -183,7 +184,132 @@ func TestUpgradeAddsAMissingCIKeyAndKeepsTheOtherSecrets(t *testing.T) {
 	if after.Secrets.PostgresPassword != before.Secrets.PostgresPassword || after.Secrets.JWTSecret != before.Secrets.JWTSecret {
 		t.Fatal("upgrade changed a secret the volumes were created with")
 	}
-	if after.Source.Runner == "" {
-		t.Fatal("upgrade left the runner source empty")
+	if after.Source.CISvcImage != git2ctl.DefaultCISvcImage {
+		t.Fatalf("upgrade left ci_svc_image %q, want the default", after.Source.CISvcImage)
+	}
+}
+
+// Moving to a source builds ci-svc; moving to an image stops building it.
+func TestUpgradeMovesCISvcBetweenSourceAndImage(t *testing.T) {
+	in, _, _ := installed(t)
+	const src = "https://github.com/git2-project/git2-runner.git#main"
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{RunnerSrc: src}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := git2ctl.LoadConfig(in.Dir); c.Source.Runner != src {
+		t.Fatalf("runner = %q, want %s", c.Source.Runner, src)
+	}
+	const img = "ghcr.io/git2-project/ci-svc:0.5.0"
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{CISvcImage: img}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := git2ctl.LoadConfig(in.Dir); c.Source.Runner != "" || c.Source.CISvcImage != img {
+		t.Fatalf("source = %+v, want image %s and no runner source", c.Source, img)
+	}
+	err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{RunnerSrc: src, CISvcImage: img})
+	if err == nil {
+		t.Fatal("both a runner source and an image were accepted")
+	}
+}
+
+// git2-runner deploy.md §5: turning CI on replays every push still pending in
+// git_svc.outbox, and each with a .git2-ci.yml starts a pipeline.
+func TestUpgradeWarnsWhenItTurnsCIOn(t *testing.T) {
+	in, d, _ := installed(t)
+	c, err := git2ctl.LoadConfig(in.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.WithCI = true
+	raw, err := c.YAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(in.Dir, git2ctl.ConfigFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.ciHealth, d.pendingPushes = "healthy", "3"
+	var out strings.Builder
+	in.Out = &out
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "3 pending pushes") {
+		t.Fatalf("no outbox warning in:\n%s", out.String())
+	}
+	d.ciContainer = "0123abcd\n"
+	out.Reset()
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "outbox") {
+		t.Fatalf("warned although ci-svc already exists:\n%s", out.String())
+	}
+}
+
+func TestUpgradeWithoutCIDoesNotAskTheOutbox(t *testing.T) {
+	in, d, _ := installed(t)
+	var out strings.Builder
+	in.Out = &out
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "outbox") || d.composeCall("psql") != nil {
+		t.Fatalf("an instance without CI was asked about its outbox:\n%s", out.String())
+	}
+}
+
+// A git2.yaml written by git2ctl before #35, verbatim in shape: it has the
+// old default source.runner and no ci_svc_image. It must move to the
+// pinned image, not keep building ci-svc from git2-runner main.
+func TestUpgradeMovesAPre35InstallToTheImage(t *testing.T) {
+	in, _, before := installed(t)
+	old := "version: 1\n" +
+		"external_url: " + before.ExternalURL + "\n" +
+		"http_port: " + strconv.Itoa(before.HTTPPort) + "\n" +
+		"with_git_svc: false\n" +
+		"with_ci: false\n" +
+		"source:\n" +
+		"  git2: https://github.com/git2-project/git2.git#dev/main\n" +
+		"  codeplane: https://github.com/git2-project/git2-codeplane.git#v0.4.0\n" +
+		"  runner: https://github.com/git2-project/git2-runner.git#main\n" +
+		"secrets:\n" +
+		"  postgres_password: " + before.Secrets.PostgresPassword + "\n" +
+		"  jwt_secret: " + before.Secrets.JWTSecret + "\n" +
+		"  ci_secrets_key: " + before.Secrets.CISecretsKey + "\n"
+	if err := os.WriteFile(filepath.Join(in.Dir, git2ctl.ConfigFile), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := git2ctl.LoadConfig(in.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Source.Runner != "" || after.Source.CISvcImage != git2ctl.DefaultCISvcImage {
+		t.Fatalf("source = %+v, want the default image and no runner source", after.Source)
+	}
+}
+
+// A build from git2-runner main chosen after #35 is not the legacy default.
+func TestUpgradeKeepsADeliberateBuildFromMain(t *testing.T) {
+	const src = "https://github.com/git2-project/git2-runner.git#main"
+	c, err := git2ctl.NewConfig(git2ctl.InstallOptions{ExternalURL: "http://127.0.0.1:" + strconv.Itoa(freePort(t)),
+		WithGitSvc: true, RunnerSrc: src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := okDocker()
+	d.ciHealth, d.ciContainer = "healthy", "0123abcd\n"
+	in, _ := installer(t, d, readyProbe)
+	if err := in.Install(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := git2ctl.LoadConfig(in.Dir); after.Source.Runner != src {
+		t.Fatalf("runner = %q, want the chosen %s kept", after.Source.Runner, src)
 	}
 }
