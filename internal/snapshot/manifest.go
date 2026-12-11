@@ -58,8 +58,11 @@ type Index struct {
 	Archive       Archive   `json:"archive"`
 }
 
+// dirTimeLayout starts every snapshot directory's name.
+const dirTimeLayout = "20060102T150405Z"
+
 // DirName is the snapshot's directory: UTC time first, so a plain listing is
 // in time order.
 func DirName(createdAt time.Time, id string) string {
-	return createdAt.UTC().Format("20060102T150405Z") + "_" + id
+	return createdAt.UTC().Format(dirTimeLayout) + "_" + id
 }

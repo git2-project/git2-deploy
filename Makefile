@@ -7,7 +7,7 @@
 GO     ?= go
 GOTOOL := $(GO) tool -modfile=tools.mod
 
-.PHONY: run tests lint proto proto-check git2ctl helm-smoke
+.PHONY: run tests test-bucket lint proto proto-check git2ctl helm-smoke
 
 ## run: build and start the Compose stack (needs compose/.env, see compose/env.example)
 run:
@@ -21,6 +21,10 @@ git2ctl:
 tests:
 	$(GO) test -count=1 ./...
 	bash tests/smoke/compose_smoke.sh
+
+## test-bucket: the backup bucket drivers against a real MinIO (needs Docker; stops it afterwards)
+test-bucket:
+	bash tests/backup/bucket_test.sh
 
 ## helm-smoke: install helm/git2 on a throwaway kind cluster and check it (needs kind, helm, the images)
 helm-smoke:

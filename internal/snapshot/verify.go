@@ -82,6 +82,11 @@ func readIndex(dir string) (*Index, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseIndex(raw)
+}
+
+// parseIndex reads snapshot.json, from disk or from the bucket (Fetch).
+func parseIndex(raw []byte) (*Index, error) {
 	var idx Index
 	if err := json.Unmarshal(raw, &idx); err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrDamaged, IndexName, err)

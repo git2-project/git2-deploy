@@ -92,13 +92,35 @@ source:
   codeplane: https://github.com/git2-project/git2-codeplane.git#v0.4.0
   ci_svc_image: ghcr.io/git2-project/ci-svc:sha-95e6ae8
   # runner: <git2-runner source>   # set: build ci-svc from it instead
+backup:                       # optional; without it there are no backups
+  target:
+    kind: s3                  # or: file, with path: /var/backups/git2
+    bucket: acme-git2
+    prefix: git2/             # optional; snapshots go under <prefix>backups/
+    region: eu-central-1
+    endpoint: https://s3.example.com   # optional; empty means AWS
+    path_style: true          # MinIO and most self-hosted servers
+  recipient: age1...          # the operator's age public key
+  schedule: "0 2 * * *"       # five-field cron, UTC; missing: 0 2 * * *; "" turns scheduled snapshots off
 secrets:
   postgres_password: <hex>
   jwt_secret: <hex>
   ci_secrets_key: <base64>
+  backup:                     # only for an s3 target
+    access_key_id: <key id>
+    secret_access_key: <secret>
 ```
 
-`compose/.env` is derived from it; edit `git2.yaml`, not `.env`. Backup settings (`backup.v1`: target and recipient) join this file with backup-svc (W4–W5).
+`compose/.env` is derived from it; edit `git2.yaml`, not `.env`.
+
+`backup` (WBS-12.2) is read by backup-svc and checked by `git2ctl upgrade`. A mistake there is refused before anything is written, not found at 02:00:
+- **`recipient`** must be an age public key.
+- **`recipient`** is never echoed in the error. A private key (`AGE-SECRET-KEY-...`) pasted there is named as such.
+- **`schedule`** must be a five-field cron expression that can match some date. It has no time zone and no `@daily`, and is always UTC. Without the key, snapshots run at 02:00 UTC; `schedule: ""` turns them off.
+- **A `file` target** takes an absolute `path` and nothing else.
+- **An `s3` target** needs `bucket`, `region` and the key in `secrets.backup`. Its `endpoint` must be `https`; plain `http` is allowed only on `127.0.0.1` or `localhost`, and is then always path style.
+
+The S3 key is read only from this file, never from the environment, `~/.aws` or an instance role, so the key in use is always the one written here. It prints as `[redacted]` in logs and errors. The schedule here is the default; once backup-svc stores it (#40), the Console changes it there.
 
 ## Not yet
 

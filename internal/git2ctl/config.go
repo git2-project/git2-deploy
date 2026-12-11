@@ -16,6 +16,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/git2-project/git2-deploy/internal/backup"
 )
 
 // ConfigVersion is the git2.yaml format this git2ctl writes and reads.
@@ -67,9 +69,12 @@ type Config struct {
 	HTTPSPort  int    `yaml:"https_port,omitempty"` // with TLS
 	WithGitSvc bool   `yaml:"with_git_svc"`
 	// WithCI runs ci-svc (the `ci` Compose profile). Runners run elsewhere.
-	WithCI  bool    `yaml:"with_ci"`
-	Source  Source  `yaml:"source"`
-	Secrets Secrets `yaml:"secrets"`
+	WithCI bool   `yaml:"with_ci"`
+	Source Source `yaml:"source"`
+	// Backup is where backup-svc writes snapshots (WBS-12.2). Unset: no
+	// target, and CreateSnapshot answers FAILED_PRECONDITION.
+	Backup  *backup.Config `yaml:"backup,omitempty"`
+	Secrets Secrets        `yaml:"secrets"`
 }
 
 type Source struct {
@@ -89,6 +94,8 @@ type Secrets struct {
 	// before the first secret is stored. Empty only in a git2.yaml written
 	// before CI existed; Upgrade fills it in.
 	CISecretsKey string `yaml:"ci_secrets_key,omitempty"`
+	// Backup is the S3 access key of an s3 backup target.
+	Backup backup.Credentials `yaml:"backup,omitempty"`
 }
 
 // InstallOptions are what the operator chooses on the command line.

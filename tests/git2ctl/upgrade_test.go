@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"filippo.io/age"
 )
 
 // installed runs a real Install against the fake Docker and returns the
@@ -76,6 +78,11 @@ func TestUpgradeRefusesAConfigItCannotRead(t *testing.T) {
 		"unknown key":   func(s string) string { return s + "backup_target: s3://x\n" },
 		"other version": func(s string) string { return strings.Replace(s, "version: 1", "version: 2", 1) },
 		"no secrets":    func(s string) string { return s[:strings.Index(s, "\nsecrets:")+1] },
+		"backup over plain http": func(s string) string {
+			// Complete but for the endpoint, so only the plain-http rule refuses it.
+			withKey := strings.Replace(s, "\nsecrets:\n", "\nsecrets:\n    backup: {access_key_id: AKIAEXAMPLE, secret_access_key: s3-secret-key}\n", 1)
+			return withKey + "backup:\n  target: {kind: s3, bucket: b, region: r, endpoint: \"http://minio.example.test\"}\n  recipient: " + testRecipient + "\n"
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			in, d, _ := installed(t)
@@ -95,6 +102,38 @@ func TestUpgradeRefusesAConfigItCannotRead(t *testing.T) {
 				t.Fatal("compose up ran")
 			}
 		})
+	}
+}
+
+// testRecipient is an age public key for git2.yaml's backup section.
+var testRecipient = func() string {
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		panic(err)
+	}
+	return id.Recipient().String()
+}()
+
+// The backup section and its key survive the rewrite Upgrade does.
+func TestUpgradeKeepsTheBackupSection(t *testing.T) {
+	in, _, _ := installed(t)
+	path := filepath.Join(in.Dir, git2ctl.ConfigFile)
+	raw, _ := os.ReadFile(path)
+	withBackup := strings.Replace(string(raw), "\nsecrets:\n", "\nsecrets:\n    backup: {access_key_id: AKIAEXAMPLE, secret_access_key: s3-secret-key}\n", 1) +
+		"backup:\n  target: {kind: s3, bucket: acme-git2, region: eu-central-1}\n  recipient: " + testRecipient + "\n  schedule: \"30 3 * * *\"\n"
+	if err := os.WriteFile(path, []byte(withBackup), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Upgrade(context.Background(), git2ctl.UpgradeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := git2ctl.LoadConfig(in.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Backup == nil || c.Backup.Target.Bucket != "acme-git2" || c.Backup.EffectiveSchedule() != "30 3 * * *" ||
+		c.Secrets.Backup.SecretAccessKey != "s3-secret-key" {
+		t.Errorf("after upgrade: backup %+v, key kept %v", c.Backup, c.Secrets.Backup.SecretAccessKey == "s3-secret-key")
 	}
 }
 
